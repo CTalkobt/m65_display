@@ -1,4 +1,4 @@
-// net.hpp — the few socket calls innards needs (IPv6 UDP, POSIX).
+// net.hpp — the few socket calls m65display needs (IPv6 UDP, POSIX).
 #pragma once
 
 #include <netinet/in.h>
@@ -7,9 +7,9 @@
 #include <cstdint>
 #include <string>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 
-namespace innards::net {
+namespace m65display::net {
 
 constexpr uint16_t PORT = 4510;
 
@@ -43,4 +43,4 @@ sockaddr_in6 allNodes(unsigned scopeId);
 bool sameHost(const sockaddr_in6& a, const sockaddr_in6& b);
 std::string toString(const sockaddr_in6& a);
 
-} // namespace innards::net
+} // namespace m65display::net

@@ -1,4 +1,4 @@
-; xdisplay.s45 — the innards X display's packet: turn the packet into a
+; xdisplay.s45 — m65xdisplay's packet: turn the packet into a
 ; short reply (the code and header only), let the resident code
 ; (resident.s45, at $C000) run the commands and put the input in the reply,
 ; send it.

@@ -1,4 +1,4 @@
-// m65i — the innards library from the command line.
+// m65d — the m65display library from the command line.
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -9,15 +9,15 @@
 #include <string>
 #include <vector>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 
-using namespace innards;
+using namespace m65display;
 
 namespace {
 
 void usage() {
     std::fputs(
-        "usage: m65i [-t addr%if] [-w window] [-v] <command> [args]\n"
+        "usage: m65d [-t addr%if] [-w window] [-v] <command> [args]\n"
         "  discover                 listen for MEGA65s in remote mode, print them\n"
         "  ping                     does ETHLOAD answer?\n"
         "  attach                   enter remote mode (stops the running program)\n"
@@ -250,7 +250,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     } catch (const std::exception& e) {
-        std::cerr << "m65i: " << e.what() << "\n";
+        std::cerr << "m65d: " << e.what() << "\n";
         return 1;
     }
     return 0;

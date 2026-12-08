@@ -5,7 +5,7 @@
 
 #include <algorithm>
 
-namespace innards::x {
+namespace m65display::x {
 
 std::optional<M65Key> keyFor(uint8_t code, uint8_t modifiers) {
     bool ctrl = modifiers & 0x04;
@@ -76,4 +76,4 @@ void InputBridge::mouse(const InputReport& in) {
     right_ = right;
 }
 
-} // namespace innards::x
+} // namespace m65display::x

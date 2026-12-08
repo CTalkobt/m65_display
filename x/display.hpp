@@ -14,9 +14,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 
-namespace innards::x {
+namespace m65display::x {
 
 /** What the MEGA65's keyboard and mouse port reported in one reply. */
 struct InputReport {
@@ -159,4 +159,4 @@ private:
     double linkUsPerByte_ = 0.5;
 };
 
-} // namespace innards::x
+} // namespace m65display::x

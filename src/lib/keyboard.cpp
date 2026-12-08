@@ -7,9 +7,9 @@
 // default character set; SHIFT would give graphics characters).
 #include <cctype>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 
-namespace innards {
+namespace m65display {
 
 std::optional<std::pair<KeyCode, bool>> keyForChar(char c) {
     static const uint8_t letters[26] = {
@@ -59,4 +59,4 @@ std::optional<std::pair<KeyCode, bool>> keyForChar(char c) {
     }
 }
 
-} // namespace innards
+} // namespace m65display

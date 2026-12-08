@@ -13,7 +13,7 @@
 #include <cstring>
 #include <thread>
 
-namespace innards::net {
+namespace m65display::net {
 
 long long nowMs() {
     using namespace std::chrono;
@@ -118,4 +118,4 @@ std::string toString(const sockaddr_in6& a) {
     return s;
 }
 
-} // namespace innards::net
+} // namespace m65display::net

@@ -1,4 +1,4 @@
-; resident.s45 — the MEGA65 side of the innards X display.
+; resident.s45 — the MEGA65 side of m65xdisplay.
 ;
 ; Loaded at $C000-$CD3F in bank 0 by m65xdisplay (with the library's write), set up
 ; once with init (the library's call), then run for every display packet by

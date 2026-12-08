@@ -1,5 +1,5 @@
-// innards-gui — browse a MEGA65's memory, send programs, run them and read
-// their results over Ethernet, with the innards library (wxWidgets).
+// m65display-gui — browse a MEGA65's memory, send programs, run them and read
+// their results over Ethernet, with the m65display library (wxWidgets).
 //
 // All MEGA65 traffic runs on one worker thread (a Mega65 object is not
 // thread-safe); results come back to the window with CallAfter.
@@ -18,9 +18,9 @@
 #include <mutex>
 #include <thread>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 
-using namespace innards;
+using namespace m65display;
 
 namespace {
 
@@ -157,7 +157,7 @@ private:
     wxTextCtrl* log_;
 };
 
-MainFrame::MainFrame() : wxFrame(nullptr, wxID_ANY, "innards: MEGA65 over Ethernet", wxDefaultPosition, wxSize(980, 760)) {
+MainFrame::MainFrame() : wxFrame(nullptr, wxID_ANY, "m65display: MEGA65 over Ethernet", wxDefaultPosition, wxSize(980, 760)) {
     auto* panel = new wxPanel(this);
     auto* top = new wxBoxSizer(wxVERTICAL);
 

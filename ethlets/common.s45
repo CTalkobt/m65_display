@@ -1,4 +1,4 @@
-; common.s45 — the routines every innards ethlet shares.
+; common.s45 — the routines every m65display ethlet shares.
 ;
 ; An ethlet is a UDP payload sent to port 4510 of a MEGA65 in Ethernet
 ; remote mode. ETHLOAD.M65 (loaded by the hypervisor's Ethernet remote

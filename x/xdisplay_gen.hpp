@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace innards::xdisp {
+namespace m65display::xdisp {
 
 // layout.s45
 constexpr int PAYLOAD_LEN = 0x580;
@@ -355,4 +355,4 @@ inline constexpr uint8_t resident[3392] = {
     0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
 };
 
-} // namespace innards::xdisp
+} // namespace m65display::xdisp

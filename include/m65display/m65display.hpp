@@ -1,5 +1,5 @@
 /**
- * innards — talk to a MEGA65 directly over Ethernet.
+ * m65display — talk to a MEGA65 directly over Ethernet.
  *
  * The MEGA65's Ethernet remote mode (DIP switch 2 on; SHIFT+POUND arms it,
  * the power LED then blinks) answers UDP port 4510 over IPv6 link-local.
@@ -23,9 +23,9 @@
 #include <string>
 #include <vector>
 
-#include "innards/ethlets_gen.hpp"
+#include "m65display/ethlets_gen.hpp"
 
-namespace innards {
+namespace m65display {
 
 /** Any failure: network, protocol, bad argument. */
 class Error : public std::runtime_error {
@@ -78,7 +78,7 @@ struct Registers {
     uint16_t sp = 0;         ///< returned only
 };
 
-/** One packet of the innards protocol: ethlet code, header and data. */
+/** One packet of the m65display protocol: ethlet code, header and data. */
 struct Packet {
     std::array<uint8_t, ethlet::PAYLOAD_LEN> bytes{};
     size_t length = ethlet::PAYLOAD_LEN;  ///< bytes sent (or received)
@@ -209,4 +209,4 @@ private:
 /** 16-bit ones' complement sum of bytes as big-endian words (bytes[0] high). */
 uint16_t onesSum(const uint8_t* bytes, size_t len, size_t firstOffset = 0);
 
-} // namespace innards
+} // namespace m65display

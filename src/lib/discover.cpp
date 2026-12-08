@@ -9,10 +9,10 @@
 #include <cstring>
 #include <set>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 #include "net.hpp"
 
-namespace innards {
+namespace m65display {
 
 std::string Target::toString() const {
     return address + "%" + interface;
@@ -128,4 +128,4 @@ std::vector<Target> discover(int timeoutMs, bool firstOnly) {
     return found;
 }
 
-} // namespace innards
+} // namespace m65display

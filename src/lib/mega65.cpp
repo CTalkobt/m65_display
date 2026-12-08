@@ -3,10 +3,10 @@
 #include <cstring>
 #include <sstream>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 #include "net.hpp"
 
-namespace innards {
+namespace m65display {
 
 using namespace ethlet;
 
@@ -445,4 +445,4 @@ void Mega65::run(const Prg& prg, const RunOptions& run, ProgressFn progress) {
     typeText(cmd);
 }
 
-} // namespace innards
+} // namespace m65display

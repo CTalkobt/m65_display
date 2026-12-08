@@ -20,7 +20,7 @@
 
 #include "input.hpp"
 
-namespace innards::x {
+namespace m65display::x {
 
 class Compositor : public InputSink {
 public:
@@ -58,4 +58,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace innards::x
+} // namespace m65display::x

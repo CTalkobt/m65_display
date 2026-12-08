@@ -1,4 +1,4 @@
-// display.cpp — tiles, slots and packets of the innards X display.
+// display.cpp — tiles, slots and packets of m65xdisplay.
 #include "display.hpp"
 
 #include <algorithm>
@@ -9,7 +9,7 @@
 
 #include "xdisplay_gen.hpp"
 
-namespace innards::x {
+namespace m65display::x {
 
 namespace {
 
@@ -553,4 +553,4 @@ std::vector<InputReport> Display::send(Writer& w) {
     return out;
 }
 
-} // namespace innards::x
+} // namespace m65display::x

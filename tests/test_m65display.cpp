@@ -1,11 +1,11 @@
-// test_innards.cpp — host-side checks that need no MEGA65.
+// test_m65display.cpp — host-side checks that need no MEGA65.
 #include <cstdio>
 #include <cstring>
 #include <random>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 
-using namespace innards;
+using namespace m65display;
 
 static int failures = 0;
 #define CHECK(cond)                                                    \

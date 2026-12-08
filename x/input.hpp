@@ -12,7 +12,7 @@
 
 #include "display.hpp"
 
-namespace innards::x {
+namespace m65display::x {
 
 /** Where MEGA65 input goes. */
 class InputSink {
@@ -53,4 +53,4 @@ private:
     bool left_ = false, right_ = false;
 };
 
-} // namespace innards::x
+} // namespace m65display::x

@@ -5,7 +5,7 @@
 
 For each <name>, <dir>/<name>.s45 is assembled (-O0: an ethlet's bytes are
 what is written, nothing may move) and its bytes become <ns>::<name>
-(default namespace innards::ethlet). Every label starting with f_ (a field
+(default namespace m65display::ethlet). Every label starting with f_ (a field
 the host patches) becomes <name>_<label> = its payload offset. The
 NAME = value lines of layout.s45 become constants too, so host and MEGA65
 share one layout.
@@ -60,7 +60,7 @@ def assemble(ca45, src, tmp, raw=False):
 
 def main():
     args = sys.argv[1:]
-    namespace = "innards::ethlet"
+    namespace = "m65display::ethlet"
     layout = None
     while args and args[0].startswith("--"):
         if args[0] == "--namespace":

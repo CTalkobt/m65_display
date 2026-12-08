@@ -2,7 +2,7 @@
 //
 // Runs an X server on :N (Xvfb, or Xephyr when there is no Xvfb), listening
 // on TCP port 6000+N too, and mirrors its screen to the MEGA65 through the
-// innards library: DAMAGE says when something changed, the screen is read
+// m65display library: DAMAGE says when something changed, the screen is read
 // with MIT-SHM, quantized to the MEGA65's palette and sent as tiles (see
 // display.hpp). The MEGA65's keyboard and mouse come back in every reply and
 // go to the X server through XTEST.
@@ -43,9 +43,9 @@
 #include "input.hpp"
 #include "wayland.hpp"
 
-using namespace innards;
-using innards::x::InputReport;
-using M65Display = innards::x::Display;
+using namespace m65display;
+using m65display::x::InputReport;
+using M65Display = m65display::x::Display;
 
 namespace {
 
@@ -62,7 +62,7 @@ struct Config {
     int window = 32;
     bool pattern = false;
     bool selfTest = false;
-    innards::x::TileMode tiles = innards::x::TileMode::Auto;
+    m65display::x::TileMode tiles = m65display::x::TileMode::Auto;
     double linkRate = 2;
     std::string bench;  // scroll, drag, video, all
     int benchFrames = 60;
@@ -156,7 +156,7 @@ pid_t spawn(const std::vector<std::string>& argv, const std::string& display = "
 // ---------------------------------------------------------------- input
 
 /** MEGA65 input into an X server, by XTEST. */
-class XTestSink : public innards::x::InputSink {
+class XTestSink : public m65display::x::InputSink {
 public:
     explicit XTestSink(::Display* dpy) : dpy_(dpy) {}
 
@@ -181,7 +181,7 @@ public:
         XFlush(dpy_);
     }
     void button(uint32_t code, bool down) override {
-        XTestFakeButtonEvent(dpy_, code == innards::x::BTN_RIGHT_CODE ? 3 : 1, down, 0);
+        XTestFakeButtonEvent(dpy_, code == m65display::x::BTN_RIGHT_CODE ? 3 : 1, down, 0);
         XFlush(dpy_);
     }
 
@@ -423,7 +423,7 @@ void runBench(Mega65& m65, M65Display& display, const std::string& scene, int fr
     // Settle: the first frame draws the whole scene.
     auto first = benchFrame(scene, 0);
     display.present(first.data(), M65Display::WIDTH, dither);
-    innards::x::DisplayStats before = display.stats();
+    m65display::x::DisplayStats before = display.stats();
     Mega65::Counters net0 = m65.counters();
     auto start = std::chrono::steady_clock::now();
     for (int t = 1; t <= frames && !stopping; ++t) {
@@ -554,7 +554,7 @@ public:
     }
 
     /** Run the lines that are due; false once it says quit. */
-    bool step(innards::x::Compositor& comp) {
+    bool step(m65display::x::Compositor& comp) {
         while (next_ < lines_.size() && std::chrono::steady_clock::now() >= due_) {
             std::istringstream line(lines_[next_++]);
             std::string cmd;
@@ -570,7 +570,7 @@ public:
             } else if (cmd == "click" || cmd == "press" || cmd == "release") {
                 std::string which;
                 line >> which;
-                uint32_t b = which == "right" ? innards::x::BTN_RIGHT_CODE : innards::x::BTN_LEFT_CODE;
+                uint32_t b = which == "right" ? m65display::x::BTN_RIGHT_CODE : m65display::x::BTN_LEFT_CODE;
                 if (cmd != "release") comp.button(b, true);
                 if (cmd != "press") comp.button(b, false);
             } else if (cmd == "key") {
@@ -610,8 +610,8 @@ private:
 };
 
 int runWayland(const Config& cfg, M65Display* display, std::chrono::milliseconds frameTime) {
-    innards::x::Compositor comp(M65Display::WIDTH, M65Display::HEIGHT);
-    innards::x::InputBridge input(comp, cfg.mousePort);
+    m65display::x::Compositor comp(M65Display::WIDTH, M65Display::HEIGHT);
+    m65display::x::InputBridge input(comp, cfg.mousePort);
     Script script(cfg.script);
     std::cerr << "Wayland display " << comp.socketName() << (display ? " is on the MEGA65" : " (headless)")
               << ": WAYLAND_DISPLAY=" << comp.socketName() << " app. Ctrl+C to stop.\n";
@@ -730,9 +730,9 @@ int main(int argc, char** argv) {
             cfg.selfTest = true;
         } else if (a == "--tiles") {
             std::string m = next();
-            if (m == "auto") cfg.tiles = innards::x::TileMode::Auto;
-            else if (m == "packed") cfg.tiles = innards::x::TileMode::Packed;
-            else if (m == "raw") cfg.tiles = innards::x::TileMode::Raw;
+            if (m == "auto") cfg.tiles = m65display::x::TileMode::Auto;
+            else if (m == "packed") cfg.tiles = m65display::x::TileMode::Packed;
+            else if (m == "raw") cfg.tiles = m65display::x::TileMode::Raw;
             else {
                 usage();
                 return 2;
@@ -787,7 +787,7 @@ int main(int argc, char** argv) {
             opt.window = cfg.window;
             if (cfg.verbose) {
                 opt.log = [](LogLevel l, const std::string& m) {
-                    if (l != LogLevel::Debug) std::cerr << "[innards] " << m << "\n";
+                    if (l != LogLevel::Debug) std::cerr << "[m65display] " << m << "\n";
                 };
             }
             m65p = std::make_unique<Mega65>(target, opt);
@@ -902,7 +902,7 @@ int main(int argc, char** argv) {
         {  // the screen goes before the display connection
             ScreenSource screen(dpy);
             XTestSink sink(dpy);
-            innards::x::InputBridge input(sink, cfg.mousePort);
+            m65display::x::InputBridge input(sink, cfg.mousePort);
             std::cerr << "X display " << name << " (TCP port " << 6000 + cfg.display
                       << ") is on the MEGA65. Ctrl+C to stop.\n";
 

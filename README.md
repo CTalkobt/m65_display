@@ -1,19 +1,133 @@
-# m65xdisplay — a MEGA65 as an X or Wayland display, over Ethernet
+# m65xdisplay
 
-The project is built on `innards`, a C++17 library (no dependencies) that
-talks directly to a MEGA65's hardware over Ethernet. It can read and write any
-28-bit address, call routines, jump, reset, and type on the keyboard. Two
-programs are built on it:
+### Your PC's desktop, on an 8-bit computer, over Wi-Fi. For some reason.
 
-- **`m65xdisplay`** — the MEGA65 as an X display, or as a Wayland compositor:
-  X or Wayland clients on your PC draw on the MEGA65's screen (640x400, 256
-  colours). The MEGA65's keyboard and 1351 mouse drive them.
-- **`innards-gui`** — a memory browser and program runner (wxWidgets).
+`m65xdisplay` turns a [MEGA65](https://mega65.org/) into a display for your
+Linux PC. Not a terminal or a dashboard: an actual display. X programs and
+Wayland programs run on your PC and draw their windows on the MEGA65's
+screen. You drive them with the MEGA65's keyboard and a Commodore 1351
+mouse, like it's 1987 and someone has made a terrible mistake.
 
-There is also `m65i`, a command-line tool for the library.
+It works. That's the most surprising thing about it, and also the problem.
 
-The on-MEGA65 code ("ethlets") is 45GS02 assembly, assembled with the cc45
-suite's `ca45`.
+## Why does this exist?
+
+Honestly, I'm not sure. Somebody looked at a computer with a 40 MHz 8-bit
+CPU, 256 colours and an Ethernet port, then at a modern Linux desktop, and
+asked "what if those two were the same thing?" Nobody was there to stop
+them.
+
+The real answer is "to see if it could be done." It could. And now that it
+has been, I sort of regret it. Not enough to delete it, but enough to write
+this README in an apologetic tone.
+
+Look at this list of things now possible, which nobody asked for:
+
+- Running **gnome-calculator** on a Commodore-styled keyboard computer and
+  working out 7 × 6 by typing on its keyboard. (It's 42. We checked, on
+  real hardware, and by doing it long-form, by hand.)
+- Dragging a GTK window around a 640x400 screen with a mouse from the
+  Reagan administration.
+- Watching `xclock` tick with all the smoothness of a home network.
+- Telling people at parties. (Results may vary. Mostly downward.)
+
+### A brief history of regret
+
+1. "I wonder if a MEGA65 could be an X display."
+2. "Huh, it shows xclock. In black and white, but still."
+3. "Right, colours. And 256 of them, with a palette."
+4. "It should be faster." *(It got faster: about twice as fast.)*
+5. "It should do Wayland too." *(It does. I wrote a Wayland compositor. For
+   a Commodore-styled computer.)*
+6. "...why did I do this?"
+
+We're at step 6. We've been at step 6 for a while. I've thought checking to 
+see if Steam will run on it but am afraid to find out that it might. 
+
+## Should you use it?
+
+No. Absolutely not. It makes no sense. 
+
+Look at it, admire it, maybe show a friend who'll understand. But consider:
+
+- **It's 640x400.** Most modern apps look at that screen and need a moment.
+  Some windows don't fit, and the compositor asks them politely to shrink.
+- **It's 256 colours.** Your desktop's lovely gradients get mapped to a
+  6x6x6 colour cube and 23 greys. It's honest and it's fine, but it's not
+  your OLED.
+- **It runs over Ethernet, or Wi-Fi via your router.** A scrolling page of
+  text manages 65-70 frames a second. Dragging a window gets about 31, and
+  video about 25. A screen where every 8x8 tile is new drops to about 8. Your
+  MEGA65 is doing its best.
+- **The MEGA65 sits in a debug mode the whole time.** Whatever it was doing
+  stops. It is no longer a MEGA65 running MEGA65 things. It's a very
+  devoted expensive monitor.
+- **There's no clipboard, no window resizing and no key repeat.** Hold down a
+  key and you get one letter. Think of it as mindfulness.
+- **There's no GPU.** Apps are told to draw in software, which they put up
+  with, doing as they're told.
+
+If you need a second monitor, buy a second monitor. They're cheap, and they
+won't make you explain yourself - or write README's like this.
+
+## But if you insist
+
+You'll need a MEGA65, a Linux PC on the same network (it talks over IPv6
+link-local, so a plain home LAN or Wi-Fi works), and a moment to reflect on
+your choices.
+
+```sh
+make
+# On the MEGA65: DIP switch 2 on, then SHIFT+POUND. The power LED blinks.
+build/m65xdisplay -- xclock -update 1            # an X display
+build/m65xdisplay --wayland -- gnome-calculator  # or a Wayland one
+```
+
+Then look at your MEGA65. Your PC is on it now. You did this. Welcome to
+step 6.
+
+## What's in the box
+
+All of it sits on `m65display`, a small C++17 library that talks to the MEGA65's
+hardware over Ethernet. It can read and write any of the 28-bit address
+space, call routines, reset the machine and type on its keyboard. So, in
+fairness, part of this project is actually useful.
+
+- **`m65xdisplay`**: the star of the show and the source of the regret. It
+  mirrors an X server, or is a tiny Wayland compositor itself, and streams
+  the screen to the MEGA65 as 8x8 tiles.
+- **`m65display-gui`**: a memory browser and program runner (wxWidgets). The
+  sensible sibling.
+- **`m65d`**: a command-line tool for the library. Peek, poke, run
+  programs, type. Also sensible.
+
+The code that runs on the MEGA65 (the "ethlets", and the tile unpacker that
+does its sums 32 bits at a time on an 8-bit CPU) is 45GS02 assembly, built
+with the cc45 suite's `ca45`.
+
+## Questions nobody asked
+
+**Does it really work?** Yes. After a test, it reads the MEGA65's screen back
+over the network and compares it with what it meant to send. In every test
+so far, 0 of 4000 cells differed. It's unreasonably correct.
+
+**Can I run a web browser on it?** Probably. Should you? Read "Should you
+use it?" again.
+
+**Is it fast?** For a computer whose ancestors loaded games from cassette
+tape, yes. For anything else, the word is "charming."
+
+**Why Wayland as well as X?** Once X worked, it seemed rude not to.
+
+**Do you regret it?** A bit. OK, a lot. Mostly the part where it worked, 
+because now I can't say it couldn't be done.
+
+**Will you make it do sound too?** Please don't encourage me.
+
+---
+
+*The rest of this file is the boring, accurate part: how it works, what the
+options do, and where the bodies are buried.*
 
 ## The MEGA65 side
 
@@ -33,7 +147,7 @@ share a link with IPv6 link-local addresses. The MEGA65 then announces itself
 ## Building
 
 ```sh
-make            # libinnards.a, m65i, m65xdisplay, innards-gui, into build/
+make            # libm65display.a, m65d, m65xdisplay, m65display-gui, into build/
 make test       # host-side tests (no MEGA65 needed)
 make ethlets    # reassemble the ethlets (needs ca45)
 ```
@@ -42,24 +156,24 @@ make ethlets    # reassemble the ethlets (needs ca45)
   libraries, an X server binary to run (`Xvfb` or `Xephyr`), and for Wayland
   the wayland-server, xkbcommon and wayland-protocols development packages
   and `wayland-scanner`.
-- `innards-gui` needs wxWidgets 3.x (`wx-config`).
+- `m65display-gui` needs wxWidgets 3.x (`wx-config`).
 
-The generated headers (`include/innards/ethlets_gen.hpp`,
+The generated headers (`include/m65display/ethlets_gen.hpp`,
 `x/xdisplay_gen.hpp`) are kept in the tree, so `ca45` is only needed when an
 ethlet changes. With `ca45` on the PATH, `make` remakes them by itself.
 
-## m65i
+## m65d
 
 ```sh
 export M65_TARGET='fe80::54bc:3eff:fe93:784f%eth0'   # or -t ...; else discovered
-m65i discover
-m65i peek '$FFD3000' 64          # VIC-IV registers
-m65i poke '$0800' 1 2 3
-m65i run examples/hello.prg      # load, reset to BASIC 65, type SYS 8205
-m65i attach && m65i peek '$FD' 2 # cc45's exit status: 2A 00 = 42
-m65i call '$C000' 0 1 2 3        # JSR in remote mode; prints the registers
-m65i type 'LIST\r'
-m65i bench 128                   # with -w 32: ~2.2 MB/s write, ~670 KB/s read over Wi-Fi
+m65d discover
+m65d peek '$FFD3000' 64          # VIC-IV registers
+m65d poke '$0800' 1 2 3
+m65d run examples/hello.prg      # load, reset to BASIC 65, type SYS 8205
+m65d attach && m65d peek '$FD' 2 # cc45's exit status: 2A 00 = 42
+m65d call '$C000' 0 1 2 3        # JSR in remote mode; prints the registers
+m65d type 'LIST\r'
+m65d bench 128                   # with -w 32: ~2.2 MB/s write, ~670 KB/s read over Wi-Fi
 ```
 
 ## m65xdisplay
@@ -203,10 +317,10 @@ checked by script and dumps alone:
 m65xdisplay --wayland --headless --script calc.txt -- gnome-calculator
 ```
 
-Tested with gnome-calculator (GTK 4), innards-gui (GTK 3) and xcalc (under
+Tested with gnome-calculator (GTK 4), m65display-gui (GTK 3) and xcalc (under
 X). With a MEGA65, `--verify` checks the screen at the end in both modes.
 
-## innards-gui
+## m65display-gui
 
 | Tab | What it does |
 | --- | --- |

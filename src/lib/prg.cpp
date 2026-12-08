@@ -2,9 +2,9 @@
 #include <fstream>
 #include <iterator>
 
-#include "innards/innards.hpp"
+#include "m65display/m65display.hpp"
 
-namespace innards {
+namespace m65display {
 
 Prg Prg::fromBytes(const std::vector<uint8_t>& file) {
     if (file.size() < 3) {
@@ -62,4 +62,4 @@ std::optional<uint16_t> Prg::sysAddress() const {
     return static_cast<uint16_t>(value);
 }
 
-} // namespace innards
+} // namespace m65display

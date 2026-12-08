@@ -1,6 +1,6 @@
 ; reset.s45 — leave remote mode by resetting into the ROM (MEGA65 mode,
 ; BASIC 65): reply, clear the memory map and the state ETHLOAD and the
-; innards display left, then JMP ($FFFC) with the C64 memory map, as a
+; m65xdisplay screen left, then JMP ($FFFC) with the C64 memory map, as a
 ; hardware reset finds it. Memory is not cleared (the ROM's reset clears
 ; what it uses), so a program written before survives at $2001 onwards
 ; except for what BASIC's NEW touches.
@@ -13,7 +13,7 @@ entry:  lda #$00
         jsr txwait
         sei
         ; What the hypervisor's reset sets (task_set_c64_memorymap): the ROM
-        ; does not clear the VIC-IV's own modes (the innards display's).
+        ; does not clear the VIC-IV's own modes (the m65xdisplay screen's).
         lda #$82                ; SD sector buffer unmapped
         sta $d680
         lda #$d7                ; no 16-bit text, full colour, 640 sprites

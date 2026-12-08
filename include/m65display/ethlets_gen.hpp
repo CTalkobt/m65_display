@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-namespace innards::ethlet {
+namespace m65display::ethlet {
 
 // layout.s45
 constexpr int PAYLOAD_LEN = 0x580;
@@ -586,4 +586,4 @@ inline constexpr uint8_t reset[1408] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
-} // namespace innards::ethlet
+} // namespace m65display::ethlet

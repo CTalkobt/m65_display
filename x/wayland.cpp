@@ -24,7 +24,7 @@
 
 #include "xdg-shell-server-protocol.h"
 
-namespace innards::x {
+namespace m65display::x {
 
 namespace {
 
@@ -1227,4 +1227,4 @@ void Compositor::button(uint32_t code, bool down) {
     wl_display_flush_clients(c.dpy);
 }
 
-} // namespace innards::x
+} // namespace m65display::x

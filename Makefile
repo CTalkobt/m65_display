@@ -1,7 +1,7 @@
-# m65xdisplay — the innards library, its CLI (m65i) and demos (m65xdisplay, innards-gui).
+# m65xdisplay — the m65display library, its CLI (m65d) and demos (m65xdisplay, m65display-gui).
 #
-#   make            library + m65i
-#   make ethlets    reassemble the ethlets (needs ca45) into include/innards/ethlets_gen.hpp
+#   make            library + m65d
+#   make ethlets    reassemble the ethlets (needs ca45) into include/m65display/ethlets_gen.hpp
 #   make test       host-side unit tests
 #   make clean
 
@@ -12,23 +12,23 @@ CA45     ?= ca45
 PYTHON   ?= python3
 
 BUILD    := build
-LIB      := $(BUILD)/libinnards.a
+LIB      := $(BUILD)/libm65display.a
 LIB_SRC  := $(wildcard src/lib/*.cpp)
 LIB_OBJ  := $(LIB_SRC:%.cpp=$(BUILD)/%.o)
 
 ETHLETS  := ping read write call jump reset
 ETHLET_SRC := $(wildcard ethlets/*.s45)
-GEN      := include/innards/ethlets_gen.hpp
+GEN      := include/m65display/ethlets_gen.hpp
 
 .PHONY: all ethlets test clean x gui
 
-all: $(LIB) $(BUILD)/m65i x gui
+all: $(LIB) $(BUILD)/m65d x gui
 
-# innards-gui: memory browser and program runner (needs wxWidgets 3.x)
+# m65display-gui: memory browser and program runner (needs wxWidgets 3.x)
 WX_CONFIG ?= wx-config
-gui: $(BUILD)/innards-gui
-$(BUILD)/gui/innards_gui.o: CXXFLAGS += $(shell $(WX_CONFIG) --cxxflags)
-$(BUILD)/innards-gui: $(BUILD)/gui/innards_gui.o $(LIB)
+gui: $(BUILD)/m65display-gui
+$(BUILD)/gui/m65display_gui.o: CXXFLAGS += $(shell $(WX_CONFIG) --cxxflags)
+$(BUILD)/m65display-gui: $(BUILD)/gui/m65display_gui.o $(LIB)
 	$(CXX) $(CXXFLAGS) $^ $(shell $(WX_CONFIG) --libs core,base) -o $@
 
 # m65xdisplay: the MEGA65 as an X display or a Wayland compositor (needs the
@@ -59,12 +59,12 @@ ifneq ($(shell command -v $(CA45) 2>/dev/null),)
 $(GEN): $(ETHLET_SRC) tools/gen_ethlets.py
 	$(PYTHON) tools/gen_ethlets.py $(CA45) ethlets $@ $(ETHLETS)
 $(X_GEN): x/resident.s45 x/xdisplay.s45 $(ETHLET_SRC) tools/gen_ethlets.py
-	$(PYTHON) tools/gen_ethlets.py --namespace innards::xdisp --layout ethlets/layout.s45 $(CA45) x $@ xdisplay raw:resident
+	$(PYTHON) tools/gen_ethlets.py --namespace m65display::xdisp --layout ethlets/layout.s45 $(CA45) x $@ xdisplay raw:resident
 endif
 
 ethlets:
 	$(PYTHON) tools/gen_ethlets.py $(CA45) ethlets $(GEN) $(ETHLETS)
-	$(PYTHON) tools/gen_ethlets.py --namespace innards::xdisp --layout ethlets/layout.s45 $(CA45) x $(X_GEN) xdisplay raw:resident
+	$(PYTHON) tools/gen_ethlets.py --namespace m65display::xdisp --layout ethlets/layout.s45 $(CA45) x $(X_GEN) xdisplay raw:resident
 
 $(BUILD)/%.o: %.cpp $(GEN)
 	@mkdir -p $(dir $@)
@@ -73,14 +73,14 @@ $(BUILD)/%.o: %.cpp $(GEN)
 $(LIB): $(LIB_OBJ)
 	ar rcs $@ $^
 
-$(BUILD)/m65i: $(BUILD)/cli/m65i.o $(LIB)
+$(BUILD)/m65d: $(BUILD)/cli/m65d.o $(LIB)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
-$(BUILD)/test_innards: $(BUILD)/tests/test_innards.o $(LIB)
+$(BUILD)/test_m65display: $(BUILD)/tests/test_m65display.o $(LIB)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 
-test: $(BUILD)/test_innards
-	$(BUILD)/test_innards
+test: $(BUILD)/test_m65display
+	$(BUILD)/test_m65display
 
 clean:
 	rm -rf $(BUILD)

@@ -1,8 +1,8 @@
-; layout.s45 — the innards packet layout, shared by the ethlets and (through
+; layout.s45 — the m65display packet layout, shared by the ethlets and (through
 ; tools/gen_ethlets.py) by the host library. The protocol is described in
 ; common.s45.
 ;
-; Every innards packet is PAYLOAD_LEN bytes of UDP payload:
+; Every m65display packet is PAYLOAD_LEN bytes of UDP payload:
 ;   P $000-$13F  code (the ethlet, common.s45's routines included)
 ;   P $140-$17F  header (HDR_* below), filled by the host
 ;   P $180-$57F  data (1024 bytes)
