@@ -149,6 +149,7 @@ share a link with IPv6 link-local addresses. The MEGA65 then announces itself
 ```sh
 make            # libm65display.a, m65d, m65xdisplay, m65display-gui, into build/
 make test       # host-side tests (no MEGA65 needed)
+make check-wayland  # the Wayland compositor, scripted (no MEGA65; needs GTK 4 for Python)
 make ethlets    # reassemble the ethlets (needs ca45)
 ```
 
@@ -316,6 +317,14 @@ checked by script and dumps alone:
 ```sh
 m65xdisplay --wayland --headless --script calc.txt -- gnome-calculator
 ```
+
+`make check-wayland` does this with a test client of its own
+(`tests/wayland/client.py`, GTK 4), which logs what it receives. The check
+covers clicks, a right click, typing with Shift and Ctrl, a popup dismissed
+and then used, a drag by the window's handle and a click where it went,
+maximize, restore and close. The log has to match, and the screen has to be
+empty again at the end. It takes about 15 seconds and is skipped if Python
+has no GTK 4.
 
 Tested with gnome-calculator (GTK 4), m65display-gui (GTK 3) and xcalc (under
 X). With a MEGA65, `--verify` checks the screen at the end in both modes.

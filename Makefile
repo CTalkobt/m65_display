@@ -3,6 +3,7 @@
 #   make            library + m65d
 #   make ethlets    reassemble the ethlets (needs ca45) into include/m65display/ethlets_gen.hpp
 #   make test       host-side unit tests
+#   make check-wayland  the Wayland compositor, scripted, with a GTK 3 test client (no MEGA65)
 #   make clean
 
 CXX      ?= g++
@@ -20,7 +21,7 @@ ETHLETS  := ping read write call jump reset
 ETHLET_SRC := $(wildcard ethlets/*.s45)
 GEN      := include/m65display/ethlets_gen.hpp
 
-.PHONY: all ethlets test clean x gui
+.PHONY: all ethlets test check-wayland clean x gui
 
 all: $(LIB) $(BUILD)/m65d x gui
 
@@ -81,6 +82,9 @@ $(BUILD)/test_m65display: $(BUILD)/tests/test_m65display.o $(LIB)
 
 test: $(BUILD)/test_m65display
 	$(BUILD)/test_m65display
+
+check-wayland: $(BUILD)/m65xdisplay
+	$(PYTHON) tests/wayland/check.py $(BUILD)/m65xdisplay
 
 clean:
 	rm -rf $(BUILD)
