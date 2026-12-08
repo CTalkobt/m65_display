@@ -18,6 +18,27 @@ Packet Packet::from(const uint8_t (&code)[PAYLOAD_LEN]) {
     return p;
 }
 
+static uint16_t onesAdd(uint16_t a, uint16_t b) {
+    uint32_t s = uint32_t(a) + b;
+    return static_cast<uint16_t>((s & 0xFFFF) + (s >> 16));
+}
+
+void Packet::shorten(size_t used, size_t replyLen) {
+    size_t end = (used + 1) & ~size_t(1);  // the word goes at an even offset
+    if (replyLen % 2 || used < replyLen || end + 2 > bytes.size()) {
+        throw Error("Packet::shorten: bad lengths");
+    }
+    std::fill(bytes.begin() + used, bytes.begin() + end + 2, 0);
+    // The checksum covers the UDP length twice (pseudo-header and header) and
+    // the payload. The reply keeps [0, replyLen) and is 8 + replyLen long.
+    uint16_t dropped = onesSum(bytes.data() + replyLen, end - replyLen, 0);
+    uint16_t full = static_cast<uint16_t>(8 + end + 2), part = static_cast<uint16_t>(8 + replyLen);
+    uint16_t w = onesAdd(onesAdd(part, part), onesAdd(onesAdd(~full & 0xFFFF, ~full & 0xFFFF), ~dropped & 0xFFFF));
+    bytes[end] = static_cast<uint8_t>(w >> 8);
+    bytes[end + 1] = static_cast<uint8_t>(w);
+    length = end + 2;
+}
+
 void Packet::put16(int offset, uint16_t v) {
     bytes.at(offset) = v & 0xFF;
     bytes.at(offset + 1) = v >> 8;
@@ -78,6 +99,7 @@ struct Mega65::Impl {
     net::Socket sock;
     sockaddr_in6 addr{};
     uint16_t seq = 1;
+    Mega65::Counters counters;
 
     void log(LogLevel level, const std::string& msg) {
         if (opt.log) {
@@ -85,9 +107,9 @@ struct Mega65::Impl {
         }
     }
 
-    void sendPacket(const Packet& p) { sock.sendTo(addr, p.bytes.data(), p.bytes.size()); }
+    void sendPacket(const Packet& p) { sock.sendTo(addr, p.bytes.data(), p.length); }
 
-    /** One answer from the MEGA65 (a full packet), or false on timeout. */
+    /** One answer from the MEGA65 (a full packet or a short reply), or false on timeout. */
     bool receivePacket(Packet& out, int timeoutMs) {
         long long until = net::nowMs() + timeoutMs;
         for (;;) {
@@ -97,7 +119,8 @@ struct Mega65::Impl {
             if (n < 0) {
                 return false;
             }
-            if (n == PAYLOAD_LEN && net::sameHost(from, addr)) {
+            if (n >= static_cast<int>(DATA) && n <= static_cast<int>(PAYLOAD_LEN) && net::sameHost(from, addr)) {
+                out.length = static_cast<size_t>(n);
                 return true;
             }
             log(LogLevel::Debug, "ignored " + std::to_string(n) + " bytes from " + net::toString(from));
@@ -144,6 +167,7 @@ std::vector<Packet> Mega65::transact(std::vector<Packet> packets, ProgressFn pro
             uint16_t s = m.seq++;
             packets[next].put16(HDR_SEQ, s);
             m.sendPacket(packets[next]);
+            ++m.counters.sent;
             flying.push_back({next, s, net::nowMs(), 1});
             ++next;
         }
@@ -164,12 +188,16 @@ std::vector<Packet> Mega65::transact(std::vector<Packet> packets, ProgressFn pro
                 if (progress) {
                     progress(done, packets.size());
                 }
+            } else {
+                ++m.counters.stray;
             }
         }
         now = net::nowMs();
         for (auto& f : flying) {
             if (now - f.sentAt >= m.opt.retransmitMs) {
                 m.sendPacket(packets[f.index]);
+                ++m.counters.sent;
+                ++m.counters.resent;
                 f.sentAt = now;
                 ++f.sends;
                 m.log(LogLevel::Debug, "resent seq " + std::to_string(f.seq) + " (" + std::to_string(f.sends) + ")");
@@ -181,6 +209,8 @@ std::vector<Packet> Mega65::transact(std::vector<Packet> packets, ProgressFn pro
     }
     return answers;
 }
+
+const Mega65::Counters& Mega65::counters() const { return impl_->counters; }
 
 bool Mega65::ping(int timeoutMs) {
     Options saved = impl_->opt;

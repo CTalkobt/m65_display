@@ -18,6 +18,7 @@
 #include <X11/extensions/Xdamage.h>
 #include <X11/extensions/Xfixes.h>
 #include <X11/keysym.h>
+#include <xkbcommon/xkbcommon.h>
 #include <signal.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
@@ -25,15 +26,22 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "display.hpp"
+#include "input.hpp"
+#include "wayland.hpp"
 
 using namespace innards;
 using innards::x::InputReport;
@@ -50,8 +58,20 @@ struct Config {
     std::string server = "auto";  // auto, xvfb, xephyr, none
     int mousePort = 1;
     bool dither = false;
-    int fps = 30;
+    int fps = 60;
+    int window = 32;
     bool pattern = false;
+    bool selfTest = false;
+    innards::x::TileMode tiles = innards::x::TileMode::Auto;
+    double linkRate = 2;
+    std::string bench;  // scroll, drag, video, all
+    int benchFrames = 60;
+    bool verify = false;
+    bool wayland = false;
+    bool headless = false;
+    bool privateBus = true;
+    std::string script;
+    std::string dump;
     bool verbose = false;
     std::vector<std::string> client;
 };
@@ -66,8 +86,25 @@ void usage() {
         "                   server already running on :N; needs -d)\n"
         "  --mouse-port P   1 or 2: where a 1351 mouse is (default 1)\n"
         "  --dither         ordered dithering (smoother gradients, more tiles)\n"
-        "  --fps N          most frames a second (default 30)\n"
+        "  --fps N          most frames a second (default 60)\n"
+        "  -w N             packets in flight (default 32)\n"
         "  --pattern        no X: show a test pattern and print the input\n"
+        "  --selftest       no X: check the MEGA65's tile unpacking, then exit\n"
+        "  --tiles M        auto, packed or raw: how tiles of 2-4 colours are sent\n"
+        "                   (default auto: packed only on a slow link)\n"
+        "  --link MB        the link's speed in MB/s, for --tiles auto (default 2)\n"
+        "  --bench S [N]    no X: time N frames (default 60) of a busy scene, as fast\n"
+        "                   as they go: scroll, drag, video or all\n"
+        "  --verify         after --bench or --wayland: read the screen back and compare\n"
+        "  --wayland        be a Wayland compositor instead of mirroring an X server:\n"
+        "                   clients use WAYLAND_DISPLAY=m65-N (shown at start)\n"
+        "  --shared-bus     start the Wayland client on your D-Bus session (default: a\n"
+        "                   private one that starts no services, so that single-instance\n"
+        "                   apps open here and the desktop's portals are left alone)\n"
+        "  --headless       with --wayland: no MEGA65 (for --script and --dump)\n"
+        "  --script FILE    with --wayland: scripted input (wait MS, move X Y, click,\n"
+        "                   press, release, key [ctrl+]NAME, type TEXT, dump F.ppm, quit)\n"
+        "  --dump F.ppm     write the last screen there at the end\n"
         "  -v               log what is sent\n"
         "  -- client ...    start this X client on the display\n",
         stderr);
@@ -118,59 +155,12 @@ pid_t spawn(const std::vector<std::string>& argv, const std::string& display = "
 
 // ---------------------------------------------------------------- input
 
-/** The X keysym for a MEGA65 $D610 code (0: none). */
-KeySym keysymFor(uint8_t code) {
-    switch (code) {
-    case 0x0D: return XK_Return;
-    case 0x14: return XK_BackSpace;
-    case 0x1B: return XK_Escape;
-    case 0x09: return XK_Tab;
-    case 0x1D: return XK_Right;
-    case 0x9D: return XK_Left;
-    case 0x11: return XK_Down;
-    case 0x91: return XK_Up;
-    case 0x13: return XK_Home;
-    case 0x93: return XK_End;  // CLR
-    case 0x94: return XK_Insert;
-    case 0x03: return XK_Pause;  // RUN/STOP
-    default: break;
-    }
-    if (code >= 0xF1 && code <= 0xFE) {
-        return XK_F1 + (code - 0xF1);
-    }
-    if (code >= 0x20 && code < 0x7F) {
-        return code;  // Latin-1 keysyms are the ASCII codes
-    }
-    return 0;
-}
-
-class InputBridge {
+/** MEGA65 input into an X server, by XTEST. */
+class XTestSink : public innards::x::InputSink {
 public:
-    InputBridge(::Display* dpy, int mousePort) : dpy_(dpy), port_(mousePort) {}
+    explicit XTestSink(::Display* dpy) : dpy_(dpy) {}
 
-    void handle(const InputReport& in) {
-        for (uint8_t k : in.keys) {
-            if (k) {
-                key(k, in.modifiers);
-            }
-        }
-        mouse(in);
-    }
-
-private:
-    void key(uint8_t code, uint8_t mods) {
-        bool ctrl = mods & 0x04;
-        KeySym ks;
-        if (code >= 1 && code <= 26 && code != 0x09 && code != 0x0D && code != 0x03 && code != 0x11 &&
-            code != 0x13 && code != 0x14 && code != 0x1D) {
-            ks = 'a' + code - 1;  // CTRL+letter
-            ctrl = true;
-        } else {
-            ks = keysymFor(code);
-        }
-        if (!ks) {
-            return;
-        }
+    void key(uint32_t ks, bool ctrl) override {
         ::KeyCode kc = XKeysymToKeycode(dpy_, ks);
         if (!kc) {
             return;
@@ -186,40 +176,17 @@ private:
         if (ctrl) XTestFakeKeyEvent(dpy_, ctrlKc, False, 0);
         XFlush(dpy_);
     }
-
-    void mouse(const InputReport& in) {
-        // A 1351 counts position in pot bits 1-6, wrapping every 64.
-        int px = (in.potX >> 1) & 0x3F, py = (in.potY >> 1) & 0x3F;
-        if (in.potX == 0xFF && in.potY == 0xFF) {
-            return;  // nothing in the port
-        }
-        if (havePots_) {
-            int dx = ((px - lastX_ + 32) & 63) - 32;
-            int dy = ((py - lastY_ + 32) & 63) - 32;
-            if (dx || dy) {
-                x_ = std::clamp(x_ + dx * 2, 0, M65Display::WIDTH - 1);
-                y_ = std::clamp(y_ - dy * 2, 0, M65Display::HEIGHT - 1);
-                XTestFakeMotionEvent(dpy_, -1, x_, y_, 0);
-            }
-        }
-        havePots_ = true;
-        lastX_ = px;
-        lastY_ = py;
-        uint8_t lines = port_ == 2 ? in.cia1A : in.cia1B;
-        bool left = !(lines & 0x10), right = !(lines & 0x01);
-        if (left != left_) XTestFakeButtonEvent(dpy_, 1, left, 0);
-        if (right != right_) XTestFakeButtonEvent(dpy_, 3, right, 0);
-        left_ = left;
-        right_ = right;
+    void pointer(int x, int y) override {
+        XTestFakeMotionEvent(dpy_, -1, x, y, 0);
+        XFlush(dpy_);
+    }
+    void button(uint32_t code, bool down) override {
+        XTestFakeButtonEvent(dpy_, code == innards::x::BTN_RIGHT_CODE ? 3 : 1, down, 0);
         XFlush(dpy_);
     }
 
+private:
     ::Display* dpy_;
-    int port_;
-    bool havePots_ = false;
-    int lastX_ = 0, lastY_ = 0;
-    int x_ = M65Display::WIDTH / 2, y_ = M65Display::HEIGHT / 2;
-    bool left_ = false, right_ = false;
 };
 
 // ---------------------------------------------------------------- screen
@@ -396,6 +363,324 @@ std::vector<uint32_t> testPattern(int t) {
     return p;
 }
 
+// ---------------------------------------------------------------- bench
+
+/** A page of dark "text" on white: 8x15 character cells, glyphs from a hash. */
+uint32_t textPixel(int x, int y) {
+    int line = y / 15, row = y % 15, col = x / 8, bit = x % 8;
+    if (row < 2 || row > 12 || bit == 7) {
+        return 0xFFFFFF;
+    }
+    uint32_t h = static_cast<uint32_t>(line) * 2654435761u ^ static_cast<uint32_t>(col) * 40503u;
+    h ^= h >> 13;
+    h *= 0x5bd1e995;
+    h ^= h >> 15;
+    if ((h & 7) == 0 || (col + line * 7) % 23 > 18) {
+        return 0xFFFFFF;  // spaces and line ends
+    }
+    uint32_t glyph = (h >> 8) % 61;  // which glyph
+    uint32_t g = glyph * 0x9E3779B9u + static_cast<uint32_t>(row) * 0x85EBCA6Bu;
+    g ^= g >> 16;
+    return (g >> bit) & 1 ? 0x101828 : 0xFFFFFF;
+}
+
+std::vector<uint32_t> benchFrame(const std::string& scene, int t) {
+    const int W = M65Display::WIDTH, H = M65Display::HEIGHT;
+    std::vector<uint32_t> p(W * H, 0x3A6EA5);  // a desktop blue
+    if (scene == "scroll") {
+        // A terminal: a full-screen page scrolling a line per frame.
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                p[y * W + x] = textPixel(x, y + t * 15);
+            }
+        }
+    } else if (scene == "drag") {
+        // A 320x240 window with a title bar and text, moved 5 pixels a frame.
+        int wx = 20 + (t * 5) % 280, wy = 20 + (t * 3) % 140;
+        for (int y = 0; y < 240; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                uint32_t c = y < 20 ? (0x204080 + ((x * 0x60 / 320) << 16)) : textPixel(x, y);
+                p[(wy + y) * W + wx + x] = c;
+            }
+        }
+    } else {
+        // Video: a 320x200 plasma, every pixel changes every frame.
+        for (int y = 0; y < 200; ++y) {
+            for (int x = 0; x < 320; ++x) {
+                double v = std::sin(x * 0.031 + t * 0.21) + std::sin(y * 0.043 - t * 0.17) +
+                           std::sin((x + y) * 0.023 + t * 0.11);
+                int r = static_cast<int>(127 + 127 * std::sin(v * 1.7));
+                int g = static_cast<int>(127 + 127 * std::sin(v * 1.7 + 2.1));
+                int b = static_cast<int>(127 + 127 * std::sin(v * 1.7 + 4.2));
+                p[(100 + y) * W + 160 + x] = (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+    return p;
+}
+
+void runBench(Mega65& m65, M65Display& display, const std::string& scene, int frames, bool dither) {
+    // Settle: the first frame draws the whole scene.
+    auto first = benchFrame(scene, 0);
+    display.present(first.data(), M65Display::WIDTH, dither);
+    innards::x::DisplayStats before = display.stats();
+    Mega65::Counters net0 = m65.counters();
+    auto start = std::chrono::steady_clock::now();
+    for (int t = 1; t <= frames && !stopping; ++t) {
+        auto pixels = benchFrame(scene, t);
+        display.present(pixels.data(), M65Display::WIDTH, dither);
+    }
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const auto& s = display.stats();
+    double n = static_cast<double>(s.frames - before.frames);
+    std::printf("%-6s %5.1f fps | per frame: %5.0f tiles (1/2/4/256 colours %.0f/%.0f/%.0f/%.0f) %5.0f cells "
+                "%4.0f packets %5.1f KB | ms: host %4.1f send %5.1f | resent %zu of %zu, stray %zu, stale cells %zu\n",
+                scene.c_str(), n / secs, (s.tilesSent - before.tilesSent) / n,
+                (s.tilesByColours[0] - before.tilesByColours[0]) / n, (s.tilesByColours[1] - before.tilesByColours[1]) / n,
+                (s.tilesByColours[2] - before.tilesByColours[2]) / n, (s.tilesByColours[3] - before.tilesByColours[3]) / n,
+                (s.cellsSent - before.cellsSent) / n, (s.packets - before.packets) / n, (s.bytes - before.bytes) / n / 1024,
+                (s.hostMs - before.hostMs) / n, (s.sendMs - before.sendMs) / n, m65.counters().resent - net0.resent,
+                m65.counters().sent - net0.sent, m65.counters().stray - net0.stray, s.droppedCells - before.droppedCells);
+    std::fflush(stdout);
+}
+
+// ---------------------------------------------------------------- wayland
+
+/**
+ * Start a Wayland client on our socket: its own process group (stopped as
+ * one at the end), no DISPLAY (so it cannot reach an X server), toolkits
+ * told to use Wayland and to draw without the GPU, settings kept in memory,
+ * and (privateBus) its own D-Bus session, so that a single-instance app
+ * opens here instead of handing over to a copy on the desktop.
+ */
+/**
+ * A D-Bus session config with no service directories: the client's bus
+ * starts nothing on demand, so a call to a desktop portal or a keyring
+ * fails at once (instead of waking the desktop's helpers, or hanging).
+ */
+std::string privateBusConfig() {
+    const char* run = std::getenv("XDG_RUNTIME_DIR");
+    std::string path = std::string(run ? run : "/tmp") + "/m65xdisplay-bus-" + std::to_string(::getpid()) + ".conf";
+    std::ofstream f(path);
+    f << "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\"\n"
+         " \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+         "<busconfig>\n"
+         "  <type>session</type>\n"
+         "  <listen>unix:tmpdir=/tmp</listen>\n"
+         "  <auth>EXTERNAL</auth>\n"
+         "  <policy context=\"default\">\n"
+         "    <allow send_destination=\"*\" eavesdrop=\"true\"/>\n"
+         "    <allow eavesdrop=\"true\"/>\n"
+         "    <allow own=\"*\"/>\n"
+         "  </policy>\n"
+         "</busconfig>\n";
+    if (!f) {
+        throw Error("cannot write " + path);
+    }
+    return path;
+}
+
+/**
+ * Start a Wayland client on our socket: its own process group (stopped as
+ * one at the end), no DISPLAY (so it cannot reach an X server), toolkits
+ * told to use Wayland and to draw without the GPU, settings kept in memory,
+ * and (busConfig) its own D-Bus session, so that a single-instance app opens
+ * here instead of handing over to a copy on the desktop.
+ */
+pid_t spawnWayland(const std::vector<std::string>& argv, const std::string& socket, const std::string& busConfig) {
+    std::vector<std::string> cmd = argv;
+    std::string bus = findProgram("dbus-run-session");
+    bool ownBus = !busConfig.empty() && !bus.empty();
+    if (ownBus) {
+        cmd.insert(cmd.begin(), {bus, "--config-file=" + busConfig, "--"});
+    } else if (!busConfig.empty()) {
+        std::cerr << "dbus-run-session not found: the client shares your D-Bus session\n";
+    }
+    pid_t pid = ::fork();
+    if (pid == 0) {
+        ::setpgid(0, 0);
+        ::setenv("WAYLAND_DISPLAY", socket.c_str(), 1);
+        ::unsetenv("DISPLAY");
+        if (ownBus) ::unsetenv("DBUS_SESSION_BUS_ADDRESS");
+        const char* env[][2] = {
+            {"XDG_SESSION_TYPE", "wayland"}, {"GDK_BACKEND", "wayland"},   {"QT_QPA_PLATFORM", "wayland"},
+            {"SDL_VIDEODRIVER", "wayland"},  {"CLUTTER_BACKEND", "wayland"}, {"MOZ_ENABLE_WAYLAND", "1"},
+            {"GSK_RENDERER", "cairo"},       {"GDK_DISABLE", "gl,vulkan"},  {"GDK_DEBUG", "gl-disable,no-portals"},
+            {"LIBGL_ALWAYS_SOFTWARE", "1"},  {"QT_QUICK_BACKEND", "software"}, {"GDK_SCALE", "1"},
+            {"NO_AT_BRIDGE", "1"},           {"GTK_A11Y", "none"},          {"GTK_USE_PORTAL", "0"},
+            {"GSETTINGS_BACKEND", "memory"}, {"ADW_DISABLE_PORTAL", "1"},
+        };
+        for (auto& kv : env) ::setenv(kv[0], kv[1], 1);
+        std::vector<char*> args;
+        for (auto& a : cmd) args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
+        ::execvp(args[0], args.data());
+        std::perror(args[0]);
+        ::_exit(127);
+    }
+    return pid;
+}
+
+void writePpm(const std::string& path, const std::vector<uint32_t>& px) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        throw Error("cannot write " + path);
+    }
+    std::fprintf(f, "P6\n%d %d\n255\n", M65Display::WIDTH, M65Display::HEIGHT);
+    for (uint32_t p : px) {
+        uint8_t rgb[3] = {static_cast<uint8_t>(p >> 16), static_cast<uint8_t>(p >> 8), static_cast<uint8_t>(p)};
+        std::fwrite(rgb, 1, 3, f);
+    }
+    std::fclose(f);
+}
+
+/** --script: input for the compositor, by the clock. */
+class Script {
+public:
+    explicit Script(const std::string& path) {
+        if (path.empty()) {
+            return;
+        }
+        std::ifstream in(path);
+        if (!in) {
+            throw Error("cannot read " + path);
+        }
+        for (std::string line; std::getline(in, line);) {
+            size_t a = line.find_first_not_of(" \t");
+            if (a == std::string::npos || line[a] == '#') continue;
+            lines_.push_back(line.substr(a));
+        }
+        due_ = std::chrono::steady_clock::now();
+    }
+
+    /** Run the lines that are due; false once it says quit. */
+    bool step(innards::x::Compositor& comp) {
+        while (next_ < lines_.size() && std::chrono::steady_clock::now() >= due_) {
+            std::istringstream line(lines_[next_++]);
+            std::string cmd;
+            line >> cmd;
+            if (cmd == "wait") {
+                int ms = 0;
+                line >> ms;
+                due_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            } else if (cmd == "move") {
+                int x = 0, y = 0;
+                line >> x >> y;
+                comp.pointer(x, y);
+            } else if (cmd == "click" || cmd == "press" || cmd == "release") {
+                std::string which;
+                line >> which;
+                uint32_t b = which == "right" ? innards::x::BTN_RIGHT_CODE : innards::x::BTN_LEFT_CODE;
+                if (cmd != "release") comp.button(b, true);
+                if (cmd != "press") comp.button(b, false);
+            } else if (cmd == "key") {
+                std::string name;
+                line >> name;
+                bool ctrl = name.rfind("ctrl+", 0) == 0;
+                if (ctrl) name = name.substr(5);
+                xkb_keysym_t ks = xkb_keysym_from_name(name.c_str(), XKB_KEYSYM_NO_FLAGS);
+                if (ks == XKB_KEY_NoSymbol) throw Error("--script: no key " + name);
+                comp.key(ks, ctrl);
+            } else if (cmd == "type") {
+                std::string text;
+                std::getline(line, text);
+                for (size_t i = text.empty() ? 0 : 1; i < text.size(); ++i) {
+                    comp.key(static_cast<unsigned char>(text[i]), false);
+                }
+            } else if (cmd == "dump") {
+                std::string path;
+                line >> path;
+                std::vector<uint32_t> px;
+                comp.render(px, false);
+                writePpm(path, px);
+                std::cerr << "wrote " << path << "\n";
+            } else if (cmd == "quit") {
+                return false;
+            } else {
+                throw Error("--script: what is '" + cmd + "'?");
+            }
+        }
+        return true;
+    }
+
+private:
+    std::vector<std::string> lines_;
+    size_t next_ = 0;
+    std::chrono::steady_clock::time_point due_;
+};
+
+int runWayland(const Config& cfg, M65Display* display, std::chrono::milliseconds frameTime) {
+    innards::x::Compositor comp(M65Display::WIDTH, M65Display::HEIGHT);
+    innards::x::InputBridge input(comp, cfg.mousePort);
+    Script script(cfg.script);
+    std::cerr << "Wayland display " << comp.socketName() << (display ? " is on the MEGA65" : " (headless)")
+              << ": WAYLAND_DISPLAY=" << comp.socketName() << " app. Ctrl+C to stop.\n";
+    std::string busConfig = cfg.privateBus && !cfg.client.empty() ? privateBusConfig() : "";
+    pid_t client = cfg.client.empty() ? 0 : spawnWayland(cfg.client, comp.socketName(), busConfig);
+
+    std::vector<uint32_t> frame(M65Display::WIDTH * M65Display::HEIGHT, 0);
+    auto lastFrame = std::chrono::steady_clock::now() - frameTime;
+    auto lastPoll = lastFrame;
+    int status = 0;
+    while (!stopping) {
+        comp.dispatch(comp.damaged() ? 1 : 4);
+        auto now = std::chrono::steady_clock::now();
+        std::vector<InputReport> reports;
+        if ((comp.damaged() || comp.wantsFrame()) && now - lastFrame >= frameTime) {
+            lastFrame = now;
+            if (comp.damaged()) {
+                comp.render(frame);
+                if (display) {
+                    reports = display->present(frame.data(), M65Display::WIDTH, cfg.dither);
+                    lastPoll = std::chrono::steady_clock::now();
+                    if (cfg.verbose) {
+                        auto& s = display->stats();
+                        std::fprintf(stderr, "\rframe %zu: %zu windows, %zu tiles, %zu cells, %zu packets   ",
+                                     s.frames, comp.windows(), s.tilesSent, s.cellsSent, s.packets);
+                    }
+                }
+            }
+            comp.frameDone();
+        } else if (display && now - lastPoll >= std::chrono::milliseconds(10)) {
+            reports = display->poll();
+            lastPoll = std::chrono::steady_clock::now();
+        }
+        for (auto& r : reports) {
+            input.handle(r);
+        }
+        if (!script.step(comp)) {
+            break;
+        }
+        if (client && ::waitpid(client, &status, WNOHANG) == client) {
+            std::cerr << "\nthe client has ended\n";
+            client = 0;
+        }
+    }
+    if (display && cfg.verify) {
+        int bad = display->verify();
+        std::cerr << "\nverify: " << bad << " of " << M65Display::COLS * M65Display::ROWS
+                  << " cells differ from the last frame\n";
+    }
+    if (!cfg.dump.empty()) {
+        comp.render(frame, false);
+        writePpm(cfg.dump, frame);
+        std::cerr << "wrote " << cfg.dump << "\n";
+    }
+    if (client) {
+        ::kill(-client, SIGTERM);  // the group: dbus-run-session, the app, its helpers
+        for (int i = 0; i < 20 && ::waitpid(client, &status, WNOHANG) == 0; ++i) {
+            comp.dispatch(50);
+        }
+        ::kill(-client, SIGKILL);
+        ::waitpid(client, &status, 0);
+    }
+    if (!busConfig.empty()) {
+        ::unlink(busConfig.c_str());
+    }
+    std::cerr << "\n";
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -423,10 +708,42 @@ int main(int argc, char** argv) {
             cfg.mousePort = std::atoi(next().c_str());
         } else if (a == "--dither") {
             cfg.dither = true;
+        } else if (a == "-w") {
+            cfg.window = std::max(1, std::atoi(next().c_str()));
         } else if (a == "--fps") {
             cfg.fps = std::max(1, std::atoi(next().c_str()));
         } else if (a == "--pattern") {
             cfg.pattern = true;
+        } else if (a == "--wayland") {
+            cfg.wayland = true;
+        } else if (a == "--headless") {
+            cfg.headless = true;
+        } else if (a == "--shared-bus") {
+            cfg.privateBus = false;
+        } else if (a == "--script") {
+            cfg.script = next();
+        } else if (a == "--dump") {
+            cfg.dump = next();
+        } else if (a == "--verify") {
+            cfg.verify = true;
+        } else if (a == "--selftest") {
+            cfg.selfTest = true;
+        } else if (a == "--tiles") {
+            std::string m = next();
+            if (m == "auto") cfg.tiles = innards::x::TileMode::Auto;
+            else if (m == "packed") cfg.tiles = innards::x::TileMode::Packed;
+            else if (m == "raw") cfg.tiles = innards::x::TileMode::Raw;
+            else {
+                usage();
+                return 2;
+            }
+        } else if (a == "--link") {
+            cfg.linkRate = std::max(0.05, std::atof(next().c_str()));
+        } else if (a == "--bench") {
+            cfg.bench = next();
+            if (i + 1 < args.size() && std::isdigit(static_cast<unsigned char>(args[i + 1][0]))) {
+                cfg.benchFrames = std::max(1, std::atoi(next().c_str()));
+            }
         } else if (a == "-v") {
             cfg.verbose = true;
         } else {
@@ -442,34 +759,80 @@ int main(int argc, char** argv) {
     pid_t serverPid = 0, clientPid = 0;
     int status = 0;
     try {
-        if (cfg.target.empty() && std::getenv("M65_TARGET")) {
-            cfg.target = std::getenv("M65_TARGET");
-        }
-        Target target;
-        if (cfg.target.empty()) {
-            auto found = discover(4000, true);
-            if (found.empty()) {
-                throw Error("no MEGA65 found (DIP switch 2 on, remote mode armed with SHIFT+POUND?); use -t");
+        std::unique_ptr<Mega65> m65p;
+        std::unique_ptr<M65Display> displayp;
+        std::string targetName = "nowhere";
+        if (cfg.headless) {
+            if (!cfg.wayland) {
+                throw Error("--headless works with --wayland");
             }
-            target = found[0];
         } else {
-            target = Target::parse(cfg.target);
-        }
-        std::cerr << "MEGA65 at " << target.toString() << "\n";
+            if (cfg.target.empty() && std::getenv("M65_TARGET")) {
+                cfg.target = std::getenv("M65_TARGET");
+            }
+            Target target;
+            if (cfg.target.empty()) {
+                auto found = discover(4000, true);
+                if (found.empty()) {
+                    throw Error("no MEGA65 found (DIP switch 2 on, remote mode armed with SHIFT+POUND?); use -t");
+                }
+                target = found[0];
+            } else {
+                target = Target::parse(cfg.target);
+            }
+            targetName = target.toString();
+            std::cerr << "MEGA65 at " << targetName << "\n";
 
-        Options opt;
-        opt.window = 16;
-        if (cfg.verbose) {
-            opt.log = [](LogLevel l, const std::string& m) {
-                if (l != LogLevel::Debug) std::cerr << "[innards] " << m << "\n";
-            };
+            Options opt;
+            opt.window = cfg.window;
+            if (cfg.verbose) {
+                opt.log = [](LogLevel l, const std::string& m) {
+                    if (l != LogLevel::Debug) std::cerr << "[innards] " << m << "\n";
+                };
+            }
+            m65p = std::make_unique<Mega65>(target, opt);
+            displayp = std::make_unique<M65Display>(*m65p, cfg.mousePort);
+            displayp->setTileMode(cfg.tiles);
+            displayp->setLinkRate(cfg.linkRate);
+            displayp->init();
+            std::cerr << "MEGA65 display ready: 640x400, " << displayp->stats().slotsTotal << " tile slots\n";
         }
-        Mega65 m65(target, opt);
-        M65Display display(m65, cfg.mousePort);
-        display.init();
-        std::cerr << "MEGA65 display ready: 640x400, " << display.stats().slotsTotal << " tile slots\n";
 
         auto frameTime = std::chrono::milliseconds(1000 / cfg.fps);
+
+        if (cfg.wayland) {
+            status = runWayland(cfg, displayp.get(), frameTime);
+            return status;
+        }
+        Mega65& m65 = *m65p;
+        M65Display& display = *displayp;
+
+        if (cfg.selfTest) {
+            auto bad = display.selfTest();
+            for (auto& line : bad) std::cout << line << "\n";
+            std::cout << (bad.empty() ? "selftest: 40 tiles of 1-9 colours unpacked right\n" : "selftest: FAILED\n");
+            return bad.empty() ? 0 : 1;
+        }
+
+        if (!cfg.bench.empty()) {
+            std::vector<std::string> scenes;
+            if (cfg.bench == "all") {
+                scenes = {"scroll", "drag", "video"};
+            } else if (cfg.bench == "scroll" || cfg.bench == "drag" || cfg.bench == "video") {
+                scenes = {cfg.bench};
+            } else {
+                throw Error("--bench: scroll, drag, video or all");
+            }
+            for (auto& scene : scenes) {
+                runBench(m65, display, scene, cfg.benchFrames, cfg.dither);
+                if (cfg.verify) {
+                    int bad = display.verify();
+                    std::printf("       verify: %d of %d cells differ from the last frame\n", bad,
+                                M65Display::COLS * M65Display::ROWS);
+                }
+            }
+            return 0;
+        }
 
         if (cfg.pattern) {
             for (int t = 0; !stopping; ++t) {
@@ -512,7 +875,7 @@ int main(int argc, char** argv) {
                 cmd = {xvfb, name, "-screen", "0", geometry + "x24", "-listen", "tcp", "-ac", "+extension", "DAMAGE"};
             } else if ((cfg.server == "auto" || cfg.server == "xephyr") && !xephyr.empty()) {
                 cmd = {xephyr, name, "-screen", geometry + "x24", "-listen", "tcp", "-ac", "-no-host-grab",
-                       "-title", "m65xdisplay: MEGA65 at " + target.toString()};
+                       "-title", "m65xdisplay: MEGA65 at " + targetName};
             } else {
                 throw Error("no X server to run (install Xvfb: sudo apt install xvfb), or use --server none");
             }
@@ -538,7 +901,8 @@ int main(int argc, char** argv) {
         }
         {  // the screen goes before the display connection
             ScreenSource screen(dpy);
-            InputBridge input(dpy, cfg.mousePort);
+            XTestSink sink(dpy);
+            innards::x::InputBridge input(sink, cfg.mousePort);
             std::cerr << "X display " << name << " (TCP port " << 6000 + cfg.display
                       << ") is on the MEGA65. Ctrl+C to stop.\n";
 
@@ -548,6 +912,7 @@ int main(int argc, char** argv) {
 
             auto lastFrame = std::chrono::steady_clock::now() - frameTime;
             bool dirty = true;
+            std::vector<uint32_t> shown;  // the last frame sent (for --dump: the server may be gone by then)
             while (!stopping) {
                 dirty = screen.events() || dirty;
                 auto now = std::chrono::steady_clock::now();
@@ -555,7 +920,11 @@ int main(int argc, char** argv) {
                 if (dirty && now - lastFrame >= frameTime) {
                     lastFrame = now;
                     dirty = false;
-                    reports = display.present(screen.grab(), M65Display::WIDTH, cfg.dither);
+                    const uint32_t* px = screen.grab();
+                    if (!cfg.dump.empty()) {
+                        shown.assign(px, px + M65Display::WIDTH * M65Display::HEIGHT);
+                    }
+                    reports = display.present(px, M65Display::WIDTH, cfg.dither);
                     if (cfg.verbose) {
                         auto& s = display.stats();
                         std::fprintf(stderr, "\rframe %zu: %zu tiles, %zu cells, %zu packets, slots %zu/%zu   ",
@@ -574,6 +943,15 @@ int main(int argc, char** argv) {
                 }
             }
             std::cerr << "\n";
+            if (cfg.verify) {
+                int bad = display.verify();
+                std::cerr << "verify: " << bad << " of " << M65Display::COLS * M65Display::ROWS
+                          << " cells differ from the last frame\n";
+            }
+            if (!cfg.dump.empty() && !shown.empty()) {
+                writePpm(cfg.dump, shown);
+                std::cerr << "wrote " << cfg.dump << "\n";
+            }
         }
         XCloseDisplay(dpy);
     } catch (const std::exception& e) {

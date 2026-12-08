@@ -48,7 +48,8 @@ reply_prep:
         .byte $81, $ff          ; destination MB $FF
         .byte $00               ; end of options
         .byte $04               ; copy, chained
-        .word FRAME_LEN
+f_rp_len:
+        .word FRAME_LEN         ; the host may lower it: a short reply needs less
         .word $e802             ; RX frame (after the length)
         .byte $8d
         .word $e800             ; TX frame

@@ -31,13 +31,27 @@ $(BUILD)/gui/innards_gui.o: CXXFLAGS += $(shell $(WX_CONFIG) --cxxflags)
 $(BUILD)/innards-gui: $(BUILD)/gui/innards_gui.o $(LIB)
 	$(CXX) $(CXXFLAGS) $^ $(shell $(WX_CONFIG) --libs core,base) -o $@
 
-# m65xdisplay: the MEGA65 as an X display (needs the X11 development libraries)
+# m65xdisplay: the MEGA65 as an X display or a Wayland compositor (needs the
+# X11, wayland-server and xkbcommon development libraries, and wayland-scanner)
 X_GEN    := x/xdisplay_gen.hpp
-X_LIBS   := -lX11 -lXext -lXdamage -lXfixes -lXtst
+X_LIBS   := -lX11 -lXext -lXdamage -lXfixes -lXtst -lwayland-server -lxkbcommon
+X_OBJ    := $(BUILD)/x/main.o $(BUILD)/x/display.o $(BUILD)/x/input.o $(BUILD)/x/wayland.o \
+            $(BUILD)/gen/xdg-shell-protocol.o
+XDG_XML  := $(shell pkg-config --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
 x: $(BUILD)/m65xdisplay
-$(BUILD)/m65xdisplay: $(BUILD)/x/main.o $(BUILD)/x/display.o $(LIB)
+$(BUILD)/m65xdisplay: $(X_OBJ) $(LIB)
 	$(CXX) $(CXXFLAGS) $^ $(X_LIBS) -o $@
-$(BUILD)/x/main.o $(BUILD)/x/display.o: $(X_GEN)
+$(X_OBJ): $(X_GEN)
+$(BUILD)/x/wayland.o: $(BUILD)/gen/xdg-shell-server-protocol.h
+$(BUILD)/x/wayland.o: CPPFLAGS += -I$(BUILD)/gen
+$(BUILD)/gen/xdg-shell-server-protocol.h: $(XDG_XML)
+	@mkdir -p $(dir $@)
+	wayland-scanner server-header $< $@
+$(BUILD)/gen/xdg-shell-protocol.c: $(XDG_XML)
+	@mkdir -p $(dir $@)
+	wayland-scanner private-code $< $@
+$(BUILD)/gen/xdg-shell-protocol.o: $(BUILD)/gen/xdg-shell-protocol.c
+	$(CC) -c -O2 $< -o $@
 
 # The generated header is kept in the tree, so a build without ca45 works;
 # with ca45 on the PATH it is remade when an ethlet changes.

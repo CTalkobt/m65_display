@@ -120,7 +120,34 @@ static void testPacket() {
     }
 }
 
+// short_reply.s45 keeps [0, DATA) and sets the UDP length to 8 + DATA; the
+// checksum field is kept. The sums (payload and the length, counted twice)
+// must agree.
+static void testShorten() {
+    std::mt19937 rng(4510);
+    for (int round = 0; round < 3000; ++round) {
+        Packet p = Packet::from(ethlet::ping);
+        size_t used = ethlet::DATA + rng() % (ethlet::PAYLOAD_LEN - ethlet::DATA - 3);
+        for (size_t i = ethlet::HDR; i < used; ++i) p.bytes[i] = static_cast<uint8_t>(rng());
+        p.shorten(used);
+        CHECK(p.length % 2 == 0 && p.length >= used + 2 && p.length <= used + 3);
+        uint16_t full = static_cast<uint16_t>(8 + p.length), part = static_cast<uint16_t>(8 + ethlet::DATA);
+        uint16_t request = addOnes(onesSum(p.bytes.data(), p.length), addOnes(full, full));
+        uint16_t reply = addOnes(onesSum(p.bytes.data(), ethlet::DATA), addOnes(part, part));
+        bool same = request == reply || (request % 0xFFFF == 0 && reply % 0xFFFF == 0);
+        CHECK(same);
+    }
+    bool threw = false;
+    try {
+        Packet::from(ethlet::ping).shorten(ethlet::DATA - 2);
+    } catch (const Error&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
 int main() {
+    testShorten();
     testReadCompensation();
     testShadowPairs();
     testOnesSumOddStart();

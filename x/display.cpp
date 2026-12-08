@@ -2,7 +2,10 @@
 #include "display.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <random>
 
 #include "xdisplay_gen.hpp"
 
@@ -12,7 +15,17 @@ namespace {
 
 constexpr uint32_t SCREEN = 0xE000;       // screen RAM (resident.s45)
 constexpr uint32_t COLOUR_RAM = 0xFF80000;
-constexpr uint8_t CMD_COPY = 1, CMD_FILL = 2;
+constexpr uint8_t CMD_COPY = 1, CMD_FILL = 2, CMD_TILE1 = 3, CMD_TILE2 = 4, CMD_TILE4 = 5, CMD_TILE8 = 6, CMD_MAP = 7;
+// Command bytes in a packet: the data area less its 0 terminator and
+// shorten()'s padding and word.
+constexpr size_t ROOM = xdisp::PAYLOAD_LEN - xdisp::DATA - 1 - 3;
+
+/** An empty display packet: its reply is short, so reply_prep copies less. */
+Packet displayPacket() {
+    Packet p = Packet::from(xdisp::xdisplay);
+    p.put16(xdisp::xdisplay_f_rp_len, 14 + 40 + 8 + xdisp::DATA);
+    return p;
+}
 constexpr int FIRST_COLOUR = 16, LAST_COLOUR = 254;  // 0-15: the system's; 255: colour RAM's
 
 /** Tile memory: character numbers whose 64 bytes are free RAM. */
@@ -23,8 +36,8 @@ std::vector<uint16_t> tileIndexes() {
             out.push_back(static_cast<uint16_t>(a / 64));
         }
     };
-    add(0x00800, 0x0C000);  // bank 0 below the resident code
-    add(0x0C800, 0x0E000);  // bank 0 between it and the screen RAM
+    add(0x00800, 0x0C000);  // bank 0 below the resident code ($0800: the palette, until init)
+    add(0x0CD40, 0x0E000);  // bank 0 between it and the screen RAM
     add(0x10000, 0x20000);  // bank 1
     add(0x40000, 0x60000);  // banks 4 and 5 (2 and 3 hold the ROM)
     return out;
@@ -36,21 +49,7 @@ const int BAYER[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 1
 
 } // namespace
 
-// ---------------------------------------------------------------- Batch
-
-uint8_t* Display::Batch::room(size_t len) {
-    // A packet's commands end with a 0 byte, inside the data area.
-    if (used_ + len + 1 > static_cast<size_t>(xdisp::PAYLOAD_LEN - xdisp::DATA)) {
-        packets_.push_back(current_);
-        used_ = 0;
-    }
-    if (used_ == 0) {
-        current_ = Packet::from(xdisp::xdisplay);
-    }
-    uint8_t* p = current_.data() + used_;
-    used_ += len;
-    return p;
-}
+// ---------------------------------------------------------------- Writer
 
 static void header(uint8_t* p, uint8_t cmd, uint32_t addr, size_t len) {
     p[0] = cmd;
@@ -62,35 +61,98 @@ static void header(uint8_t* p, uint8_t cmd, uint32_t addr, size_t len) {
     p[6] = static_cast<uint8_t>(len >> 8);
 }
 
-void Display::Batch::copy(uint32_t addr, const uint8_t* bytes, size_t len) {
-    const size_t most = xdisp::PAYLOAD_LEN - xdisp::DATA - 1 - 7;
-    while (len > 0) {
-        size_t n = std::min(len, most);
-        uint8_t* p = room(7 + n);
-        header(p, CMD_COPY, addr, n);
-        std::memcpy(p + 7, bytes, n);
-        addr += static_cast<uint32_t>(n);
-        bytes += n;
-        len -= n;
-    }
-}
-
-void Display::Batch::fill(uint32_t addr, uint8_t value, size_t len) {
-    while (len > 0) {
-        size_t n = std::min<size_t>(len, 0xFFFF);
-        uint8_t* p = room(8);
-        header(p, CMD_FILL, addr, n);
-        p[7] = value;
-        addr += static_cast<uint32_t>(n);
-        len -= n;
-    }
-}
-
-std::vector<Packet> Display::Batch::take() {
-    if (used_ > 0) {
+void Display::Writer::finish() {
+    if (open_) {
+        current_.data()[used_] = 0;
+        current_.shorten(xdisp::DATA + used_ + 1);
         packets_.push_back(current_);
+        open_ = false;
         used_ = 0;
     }
+}
+
+void Display::Writer::ensure(size_t len) {
+    if (open_ && used_ + runBytes() + len > ROOM) {
+        flushRun();
+        finish();
+    }
+    if (!open_) {
+        current_ = displayPacket();
+        open_ = true;
+        used_ = 0;
+    }
+}
+
+void Display::Writer::flushRun() {
+    if (run_.empty()) {
+        return;
+    }
+    // ensure() kept room for it.
+    uint8_t* p = current_.data() + used_;
+    p[0] = CMD_MAP;
+    p[1] = runStart_ & 0xFF;
+    p[2] = static_cast<uint8_t>(runStart_ >> 8);
+    p[3] = static_cast<uint8_t>(run_.size() / 2);
+    std::memcpy(p + 4, run_.data(), run_.size());
+    used_ += 4 + run_.size();
+    bytes += 4 + run_.size();
+    run_.clear();
+}
+
+void Display::Writer::command(const uint8_t* src, size_t len) {
+    ensure(len);
+    std::memcpy(current_.data() + used_, src, len);
+    used_ += len;
+    bytes += len;
+}
+
+void Display::Writer::cell(int c, uint16_t index) {
+    bool extends = !run_.empty() && c == runStart_ + static_cast<int>(run_.size() / 2) && run_.size() < 2 * 255;
+    if (!extends) {
+        if (open_) {
+            flushRun();
+        }
+        ensure(4 + 2);
+        runStart_ = c;
+    } else if (used_ + runBytes() + 2 > ROOM) {
+        flushRun();
+        finish();
+        ensure(4 + 2);
+        runStart_ = c;
+    }
+    run_.push_back(index & 0xFF);
+    run_.push_back(static_cast<uint8_t>(index >> 8));
+}
+
+void Display::Writer::copy(uint32_t addr, const uint8_t* src, size_t len) {
+    std::vector<uint8_t> cmd;
+    while (len > 0) {
+        size_t n = std::min(len, ROOM - 7);
+        cmd.resize(7 + n);
+        header(cmd.data(), CMD_COPY, addr, n);
+        std::memcpy(cmd.data() + 7, src, n);
+        command(cmd.data(), cmd.size());
+        addr += static_cast<uint32_t>(n);
+        src += n;
+        len -= n;
+    }
+}
+
+void Display::Writer::fill(uint32_t addr, uint8_t value, size_t len) {
+    while (len > 0) {
+        size_t n = std::min<size_t>(len, 0xFFFF);
+        uint8_t cmd[8];
+        header(cmd, CMD_FILL, addr, n);
+        cmd[7] = value;
+        command(cmd, 8);
+        addr += static_cast<uint32_t>(n);
+        len -= n;
+    }
+}
+
+std::vector<Packet> Display::Writer::take() {
+    flushRun();
+    finish();
     std::vector<Packet> out;
     out.swap(packets_);
     return out;
@@ -144,14 +206,15 @@ void Display::buildPalette() {
 
 void Display::init() {
     m65_.attach();
-    // The resident code with the palette in its table, then its init.
-    std::vector<uint8_t> code(xdisp::resident, xdisp::resident + sizeof xdisp::resident);
-    const size_t table = 0xC400 - xdisp::resident_org;
+    // The palette where init reads it, the resident code, then its init.
+    std::vector<uint8_t> table(768);
     for (int i = 0; i < 256; ++i) {
-        code[table + i] = swapNybbles(palette_[i] >> 16);
-        code[table + 256 + i] = swapNybbles((palette_[i] >> 8) & 0xFF);
-        code[table + 512 + i] = swapNybbles(palette_[i] & 0xFF);
+        table[i] = swapNybbles(palette_[i] >> 16);
+        table[256 + i] = swapNybbles((palette_[i] >> 8) & 0xFF);
+        table[512 + i] = swapNybbles(palette_[i] & 0xFF);
     }
+    m65_.write(0x0800, table);
+    std::vector<uint8_t> code(xdisp::resident, xdisp::resident + sizeof xdisp::resident);
     m65_.write(xdisp::resident_org, code);
     Registers in;
     in.a = mousePort_ == 2 ? 0x80 : 0x40;
@@ -161,9 +224,16 @@ void Display::init() {
     for (auto& s : slots_) {
         s.refs = 0;
         s.key.clear();
+        s.list = Slot::Unused;
     }
     byKey_.clear();
-    Batch b;
+    idle_.clear();
+    freedNow_.clear();
+    unused_.clear();
+    for (int i = static_cast<int>(slots_.size()) - 1; i >= 0; --i) {
+        unused_.push_back(i);  // the lowest first
+    }
+    Writer b;
     b.fill(COLOUR_RAM, 0, COLS * ROWS * 2);
     std::string black(64, static_cast<char>(nearest(0)));
     int s = slotFor(black, 0);
@@ -183,33 +253,146 @@ void Display::init() {
 int Display::slotFor(const std::string& key, uint64_t frame) {
     auto it = byKey_.find(key);
     if (it != byKey_.end()) {
-        slots_[it->second].lastUsed = frame;
+        Slot& sl = slots_[it->second];
+        if (sl.refs > 0) {  // (an idle one keeps its lastUsed until hold() takes it out)
+            sl.lastUsed = frame;
+        }
         return it->second;
     }
-    // A free slot: never used, or shown nowhere (least recently used first).
-    int best = -1;
-    for (int i = 0; i < static_cast<int>(slots_.size()); ++i) {
-        const Slot& s = slots_[i];
-        if (s.refs == 0 && (best < 0 || s.key.empty() || s.lastUsed < slots_[best].lastUsed)) {
-            best = i;
-            if (s.key.empty()) {
-                break;
-            }
-        }
-    }
-    if (best < 0) {
+    int best;
+    if (!unused_.empty()) {
+        best = unused_.back();
+        unused_.pop_back();
+    } else if (!idle_.empty()) {
+        best = idle_.begin()->second;
+        idle_.erase(idle_.begin());
+    } else if (!freedNow_.empty()) {
+        best = freedNow_.back();
+        freedNow_.pop_back();
+    } else {
         return -1;
     }
-    if (!slots_[best].key.empty()) {
-        byKey_.erase(slots_[best].key);
+    Slot& sl = slots_[best];
+    sl.list = Slot::InUse;
+    if (!sl.key.empty()) {
+        byKey_.erase(sl.key);
     }
-    slots_[best].key = key;
-    slots_[best].lastUsed = frame;
+    sl.key = key;
+    sl.lastUsed = frame;
     byKey_[key] = best;
     return best;
 }
 
+void Display::hold(int s) {
+    Slot& sl = slots_[s];
+    if (sl.refs++ == 0) {
+        // Shown again while its pixels were kept: out of its free list.
+        if (sl.list == Slot::Idle) {
+            idle_.erase({sl.lastUsed, s});
+        } else if (sl.list == Slot::FreedNow) {
+            freedNow_.erase(std::find(freedNow_.begin(), freedNow_.end(), s));
+        }
+        sl.list = Slot::InUse;
+    }
+    sl.lastUsed = stats_.frames;
+}
+
+void Display::release(int s) {
+    if (--slots_[s].refs == 0) {
+        freedNow_.push_back(s);
+        slots_[s].list = Slot::FreedNow;
+    }
+}
+
+void Display::settleFreed() {
+    for (int s : freedNow_) {
+        idle_.insert({slots_[s].lastUsed, s});
+        slots_[s].list = Slot::Idle;
+    }
+    freedNow_.clear();
+}
+
+size_t Display::encodeTile(const std::string& key, uint16_t index, uint8_t* out) {
+    const uint8_t* px = reinterpret_cast<const uint8_t*>(key.data());
+    uint8_t cols[4];
+    int n = 0;
+    for (int i = 0; i < 64 && n <= 4; ++i) {
+        int k = 0;
+        while (k < n && cols[k] != px[i]) ++k;
+        if (k == n) {
+            if (n == 4) {
+                n = 5;
+                break;
+            }
+            cols[n++] = px[i];
+        }
+    }
+    out[1] = index & 0xFF;
+    out[2] = static_cast<uint8_t>(index >> 8);
+
+    // Packed or raw. Measured on the MEGA65 (40 MHz): TILE1 10 us, TILE2 44,
+    // TILE4 95, TILE8 8 (DMA). The MEGA65 holds only a few frames while it
+    // works, so its time and the link's add up: Auto picks the smaller sum.
+    bool packed = n == 1;
+    if (n >= 2 && n <= 4) {
+        double pCpu = n == 2 ? 44 : 95, pBytes = n == 2 ? 13 : 23;
+        if (tileMode_ == TileMode::Packed) {
+            packed = true;
+        } else if (tileMode_ == TileMode::Auto) {
+            packed = pCpu + pBytes * linkUsPerByte_ < 8 + 67 * linkUsPerByte_;
+        }
+    }
+    if (!packed) {
+        n = 5;
+    }
+
+    if (n == 1) {
+        out[0] = CMD_TILE1;
+        out[3] = cols[0];
+        ++stats_.tilesByColours[0];
+        return 4;
+    }
+    if (n == 2) {
+        out[0] = CMD_TILE2;
+        out[3] = cols[0];
+        out[4] = cols[1];
+        for (int r = 0; r < 8; ++r) {
+            uint8_t b = 0;
+            for (int x = 0; x < 8; ++x) b = static_cast<uint8_t>(b << 1 | (px[r * 8 + x] == cols[1]));
+            out[5 + r] = b;
+        }
+        ++stats_.tilesByColours[1];
+        return 13;
+    }
+    if (n <= 4) {
+        for (int k = n; k < 4; ++k) cols[k] = cols[0];
+        out[0] = CMD_TILE4;
+        std::memcpy(out + 3, cols, 4);
+        for (int r = 0; r < 8; ++r) {  // two planes: the colour numbers' bit 0s, then bit 1s
+            uint8_t p0 = 0, p1 = 0;
+            for (int x = 0; x < 8; ++x) {
+                uint8_t v = px[r * 8 + x];
+                int k = 0;
+                while (cols[k] != v) ++k;
+                p0 = static_cast<uint8_t>(p0 << 1 | (k & 1));
+                p1 = static_cast<uint8_t>(p1 << 1 | (k >> 1));
+            }
+            out[7 + r] = p0;
+            out[15 + r] = p1;
+        }
+        ++stats_.tilesByColours[2];
+        return 23;
+    }
+    out[0] = CMD_TILE8;
+    std::memcpy(out + 3, px, 64);
+    ++stats_.tilesByColours[3];
+    return 67;
+}
+
 std::vector<InputReport> Display::present(const uint32_t* rgb, int stride, bool dither) {
+    using Clock = std::chrono::steady_clock;
+    auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+    auto t0 = Clock::now();
     uint64_t frameNo = ++stats_.frames;
     for (int y = 0; y < HEIGHT; ++y) {
         const uint32_t* row = rgb + static_cast<size_t>(y) * stride;
@@ -225,10 +408,11 @@ std::vector<InputReport> Display::present(const uint32_t* rgb, int stride, bool 
         }
     }
 
-    // Which cells changed, and the tiles they need.
-    Batch tiles, map;
-    std::vector<int> want(cells_.size());
+    // Which cells changed: each new tile, then the cell's map entry.
+    Writer w;
+
     std::string key(64, '\0');
+    uint8_t cmd[67];
     for (int cy = 0; cy < ROWS; ++cy) {
         for (int cx = 0; cx < COLS; ++cx) {
             for (int r = 0; r < 8; ++r) {
@@ -237,65 +421,103 @@ std::vector<InputReport> Display::present(const uint32_t* rgb, int stride, bool 
             int c = cy * COLS + cx;
             int cur = cells_[c];
             if (cur >= 0 && slots_[cur].key == key) {
-                want[c] = cur;
                 slots_[cur].lastUsed = frameNo;
                 continue;
             }
             bool fresh = byKey_.find(key) == byKey_.end();
             int s = slotFor(key, frameNo);
             if (s < 0) {
-                want[c] = cur;  // out of tile memory: keep the old picture
+                ++stats_.droppedCells;  // out of tile memory: keep the old picture
                 continue;
             }
             if (fresh) {
-                tiles.copy(slots_[s].index * 64u, reinterpret_cast<const uint8_t*>(key.data()), 64);
+                w.command(cmd, encodeTile(key, slots_[s].index, cmd));
                 ++stats_.tilesSent;
             }
-            // Counted now, so this frame's next new tile cannot take it.
-            ++slots_[s].refs;
+            hold(s);
             if (cur >= 0) {
-                --slots_[cur].refs;
+                release(cur);
             }
             cells_[c] = s;
-            want[c] = -2 - s;  // changed
+            w.cell(c, slots_[s].index);
+            ++stats_.cellsSent;
         }
     }
 
-    // The screen map: runs of changed cells in each row.
-    for (int cy = 0; cy < ROWS; ++cy) {
-        for (int cx = 0; cx < COLS;) {
-            if (want[cy * COLS + cx] > -2) {
-                ++cx;
-                continue;
-            }
-            int end = cx;
-            std::vector<uint8_t> run;
-            while (end < COLS && want[cy * COLS + end] <= -2) {
-                uint16_t idx = slots_[-2 - want[cy * COLS + end]].index;
-                run.push_back(idx & 0xFF);
-                run.push_back(idx >> 8);
-                ++end;
-            }
-            map.copy(SCREEN + 2u * (cy * COLS + cx), run.data(), run.size());
-            stats_.cellsSent += end - cx;
-            cx = end;
-        }
-    }
+    settleFreed();
+    stats_.slotsUsed = slots_.size() - unused_.size();
+    stats_.bytes += w.bytes;
 
-    size_t used = 0;
-    for (auto& s : slots_) {
-        used += !s.key.empty();
-    }
-    stats_.slotsUsed = used;
-
-    // Tiles first, so that no cell shows a slot before its pixels arrive.
-    std::vector<InputReport> input = send(tiles);
-    std::vector<InputReport> more = send(map);
-    input.insert(input.end(), more.begin(), more.end());
+    auto t1 = Clock::now();
+    std::vector<InputReport> input = send(w);
+    stats_.hostMs += ms(t0, t1);
+    stats_.sendMs += ms(t1, Clock::now());
     if (input.empty()) {
         return poll();
     }
     return input;
+}
+
+std::vector<std::string> Display::selfTest() {
+    std::mt19937 rng(65);
+    struct Case {
+        int colours;
+        uint16_t index;
+        std::string key;
+    };
+    std::vector<Case> cases;
+    Writer w;
+    for (int colours : {1, 2, 3, 4, 9}) {
+        for (int i = 0; i < 8; ++i) {
+            uint8_t cols[9];
+            for (int k = 0; k < colours; ++k) {
+                cols[k] = static_cast<uint8_t>(FIRST_COLOUR + (k * 29 + rng() % 29) % (LAST_COLOUR - FIRST_COLOUR + 1));
+            }
+            std::string key(64, '\0');
+            for (int p = 0; p < 64; ++p) {
+                key[p] = static_cast<char>(cols[p < colours ? p : rng() % colours]);  // every colour used
+            }
+            uint16_t index = slots_[slots_.size() - 1 - cases.size()].index;
+            uint8_t cmd[67];
+            w.command(cmd, encodeTile(key, index, cmd));
+            cases.push_back({colours, index, key});
+        }
+    }
+    send(w);
+    std::vector<std::string> bad;
+    for (auto& c : cases) {
+        auto got = m65_.read(c.index * 64u, 64);
+        if (std::memcmp(got.data(), c.key.data(), 64) != 0) {
+            int first = 0;
+            while (got[first] == static_cast<uint8_t>(c.key[first])) ++first;
+            char line[160];
+            std::snprintf(line, sizeof line, "%d colours, slot $%04X: pixel %d is $%02X, should be $%02X", c.colours,
+                          c.index, first, got[first], static_cast<uint8_t>(c.key[first]));
+            bad.push_back(line);
+        }
+    }
+    return bad;
+}
+
+int Display::verify() {
+    auto map = m65_.read(SCREEN, COLS * ROWS * 2);
+    std::unordered_map<uint16_t, std::vector<uint8_t>> tiles;
+    int bad = 0;
+    for (int c = 0; c < COLS * ROWS; ++c) {
+        uint16_t index = static_cast<uint16_t>(map[2 * c] | map[2 * c + 1] << 8);
+        auto it = tiles.find(index);
+        if (it == tiles.end()) {
+            it = tiles.emplace(index, m65_.read(index * 64u, 64)).first;
+        }
+        int cx = c % COLS, cy = c / COLS;
+        for (int r = 0; r < 8; ++r) {
+            if (std::memcmp(&it->second[r * 8], &frame_[(cy * 8 + r) * WIDTH + cx * 8], 8) != 0) {
+                ++bad;
+                break;
+            }
+        }
+    }
+    return bad;
 }
 
 static InputReport parseReply(const Packet& r) {
@@ -312,13 +534,15 @@ static InputReport parseReply(const Packet& r) {
 }
 
 std::vector<InputReport> Display::poll() {
-    std::vector<Packet> one{Packet::from(xdisp::xdisplay)};  // no commands
+    std::vector<Packet> one{displayPacket()};  // no commands
+    one[0].data()[0] = 0;
+    one[0].shorten(xdisp::DATA + 1);
     ++stats_.packets;
     return {parseReply(m65_.transact(one).at(0))};
 }
 
-std::vector<InputReport> Display::send(Batch& batch) {
-    std::vector<Packet> packets = batch.take();
+std::vector<InputReport> Display::send(Writer& w) {
+    std::vector<Packet> packets = w.take();
     std::vector<InputReport> out;
     stats_.packets += packets.size();
     if (!packets.empty()) {

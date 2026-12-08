@@ -81,6 +81,7 @@ struct Registers {
 /** One packet of the innards protocol: ethlet code, header and data. */
 struct Packet {
     std::array<uint8_t, ethlet::PAYLOAD_LEN> bytes{};
+    size_t length = ethlet::PAYLOAD_LEN;  ///< bytes sent (or received)
 
     /** A packet holding the given ethlet (its full PAYLOAD_LEN bytes). */
     static Packet from(const uint8_t (&ethlet)[ethlet::PAYLOAD_LEN]);
@@ -91,6 +92,14 @@ struct Packet {
     uint16_t get16(int offset) const;
     uint8_t* data() { return bytes.data() + ethlet::DATA; }
     const uint8_t* data() const { return bytes.data() + ethlet::DATA; }
+
+    /**
+     * Send only the first `used` bytes, for an ethlet that answers with only
+     * the first replyLen (short_reply.s45). A word after them pays for what
+     * the reply leaves out, so that the reply's UDP checksum (the request's,
+     * turned around) stays right. used >= replyLen; replyLen even.
+     */
+    void shorten(size_t used, size_t replyLen = ethlet::DATA);
 };
 
 /** A Commodore program file: load address and the bytes after it. */
@@ -183,6 +192,14 @@ public:
      * open to other ethlets that answer once with the same length.
      */
     std::vector<Packet> transact(std::vector<Packet> packets, ProgressFn progress = {});
+
+    /** Traffic counters since the connection was made. */
+    struct Counters {
+        size_t sent = 0;     ///< packets sent, resends included
+        size_t resent = 0;   ///< packets sent again after retransmitMs
+        size_t stray = 0;    ///< replies that matched nothing in flight (late or duplicate)
+    };
+    const Counters& counters() const;
 
 private:
     struct Impl;

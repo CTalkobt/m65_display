@@ -1,6 +1,6 @@
 ; resident.s45 — the MEGA65 side of the innards X display.
 ;
-; Loaded at $C000 in bank 0 by m65xdisplay (with the library's write), set up
+; Loaded at $C000-$CD3F in bank 0 by m65xdisplay (with the library's write), set up
 ; once with init (the library's call), then run for every display packet by
 ; xdisplay.s45, which ETHLOAD runs: the packet's data area is a list of
 ; commands, and the reply carries the keyboard and mouse.
@@ -13,8 +13,15 @@
 ; Commands (data area of the packet, ending with a 0 byte):
 ;   1 COPY  lo hi bank mb  len.lo len.hi  bytes...   DMA the bytes there
 ;   2 FILL  lo hi bank mb  len.lo len.hi  value      DMA fill
+;   3 TILE1 slot.lo slot.hi  colour                  a one-colour tile
+;   4 TILE2 slot.lo slot.hi  c0 c1  8 bytes          1 bit a pixel (bit 7 left; 1 = c1)
+;   5 TILE4 slot.lo slot.hi  c0 c1 c2 c3  8 + 8 bytes  2 bits a pixel, as two
+;                                                    planes (bit 0s, then bit 1s; bit 7 left)
+;   6 TILE8 slot.lo slot.hi  64 bytes                one byte a pixel
+;   7 MAP   cell.lo cell.hi  n  n x 2 bytes          screen map entries from cell on
 ; "bank" is the DMA bank byte (address bits 16-19, bit 7 = I/O), "mb" the
-; address's megabyte (bits 20-27).
+; address's megabyte (bits 20-27). A tile slot's pixels are at slot x 64
+; (its character number), in the first megabyte.
 ;
 ; Results (each next to its complement, see ethlets/call.s45):
 ;   HDR_RES 0-3: up to four keys from $D610 (0: none), 4: $D611 modifiers,
@@ -22,10 +29,108 @@
 ;   HDR_STATUS: $DC00.
 #include "../ethlets/layout.s45"
 SCREEN  = $e000                 ; screen RAM, bank 0
-PALETTE = $c400                 ; red, green, blue: 3 x 256 bytes (m65xdisplay fills)
-VARS    = $c7                   ; base page of this code's variables
-JOB     = $c7c0                 ; the DMA job (enhanced F018B list)
+PALETTE = $0800                 ; red, green, blue: 3 x 256 bytes, written before init
+VARS    = $cc                   ; base page of this code's variables
+STAGE   = $cc40                 ; a tile being unpacked (64 bytes), DMAed to its slot
+JOB     = $ccc0                 ; the DMA job (enhanced F018B list)
+MASK    = $cd00                 ; 16 x 4 bytes: a nibble's bits as $00/$FF bytes (page aligned)
 q       = $02                   ; pointer to the next command (in the RX buffer)
+ptr     = $04                   ; 32-bit pointer to the tile's slot
+col     = $08                   ; a tile's colours (4 bytes)
+bits    = $0c                   ; a row's bits
+mp      = $10                   ; pointer into MASK
+c0q     = $14                   ; colour 0, four times
+d1q     = $18                   ; colour 0 xor 1, four times
+d2q     = $1c                   ; colour 0 xor 2, four times
+d3q     = $20                   ; colour 0 xor 1 xor 2 xor 3, four times
+tq      = $24                   ; a 32-bit temporary
+n0      = $28                   ; nibbles x 4 of the two planes
+n1      = $29
+
+; Four pixels of a two-colour row: c0 where the nibble's bits are 0, c1
+; where 1 (A = the nibble x 4).
+.macro px2 dest
+        sta mp
+        ldz #0
+        ldq (mp),z
+        andq d1q
+        eorq c0q
+        stq dest
+.endmacro
+
+; A row of a two-colour tile (its bits at q + 5 + r).
+.macro row2 r
+        ldy #5 + r
+        lda (q),y
+        sta bits
+        lsr
+        lsr
+        and #$3c
+        px2 STAGE + 8 * r
+        lda bits
+        asl
+        asl
+        and #$3c
+        px2 STAGE + 8 * r + 4
+.endmacro
+
+; Four pixels of a four-colour row, from the planes' nibbles x 4 in n0, n1:
+; c0 ^ (m0 & (c0^c1)) ^ (m1 & (c0^c2)) ^ (m0 & m1 & (c0^c1^c2^c3)).
+.macro px4 dest
+        lda n0
+        sta mp
+        ldz #0
+        ldq (mp),z
+        andq d1q
+        stq tq
+        lda n1
+        sta mp
+        ldz #0
+        ldq (mp),z
+        andq d2q
+        eorq tq
+        stq tq
+        lda n0
+        and n1
+        sta mp
+        ldz #0
+        ldq (mp),z
+        andq d3q
+        eorq tq
+        eorq c0q
+        stq dest
+.endmacro
+
+; A row of a four-colour tile (plane 0 at q + 7 + r, plane 1 at q + 15 + r).
+.macro row4 r
+        ldy #7 + r
+        lda (q),y
+        sta bits
+        lsr
+        lsr
+        and #$3c
+        sta n0
+        ldy #15 + r
+        lda (q),y
+        lsr
+        lsr
+        and #$3c
+        sta n1
+        px4 STAGE + 8 * r
+        ldy #7 + r
+        lda (q),y
+        asl
+        asl
+        and #$3c
+        sta n0
+        ldy #15 + r
+        lda (q),y
+        asl
+        asl
+        and #$3c
+        sta n1
+        px4 STAGE + 8 * r + 4
+.endmacro
 
         .org $c000
 entry:  jmp handle              ; $C000: from xdisplay.s45, B = 0
@@ -42,11 +147,11 @@ init:   sei
         sta $d02f
         lda #$80
         tsb $d05d               ; hot registers: $D031 sets the 80x50 layout
-        lda #$88                ; H640, V400
+        lda #$c8                ; FAST, H640, V400
         sta $d031
         lda #$80
         trb $d05d               ; hot registers off: what follows stays
-        lda #$07                ; CHR16, FCLRLO, FCLRHI
+        lda #$47                ; VFAST (with FAST: 40 MHz), CHR16, FCLRLO, FCLRHI
         tsb $d054
         lda #160                ; 80 cells x 2 bytes per row
         sta $d058
@@ -100,15 +205,82 @@ init:   sei
 ; handle — run the packet's commands, then report the input.
 handle: lda #VARS
         tab
+        lda #>MASK
+        sta mp + 1
         lda #<(RX + DATA)
         sta q
         lda #>(RX + DATA)
         sta q + 1
-@next:  ldz #0
+next:   ldz #0
         lda (q),z
-        beq @input
-        cmp #3
-        bcs @input              ; unknown: stop
+        beq input
+        cmp #8
+        bcs input               ; unknown: stop
+        asl
+        tax
+        jmp (commands,x)
+
+commands:
+        .word 0, cmd_copy, cmd_fill, cmd_tile1, cmd_tile2, cmd_tile4, cmd_tile8, cmd_map
+
+; advance — q += A.
+advance:
+        clc
+        adc q
+        sta q
+        bcc *+4
+        inc q + 1
+        rts
+
+; src_rx — the DMA source is the packet, Y bytes on from q.
+src_rx: tya
+        clc
+        adc q
+        sta JOB + 9
+        lda q + 1
+        adc #$80                ; $69xx (CPU) is $FFDE9xx: $E9xx in bank $D
+        sta JOB + 10
+        lda #$8d
+        sta JOB + 11
+        lda #$ff
+        sta JOB + 2             ; source megabyte $FF
+        lda #$00
+        sta JOB + 6             ; copy
+        rts
+
+; dst_tile — the DMA destination and ptr are tile slot (q),1-2: slot x 64.
+dst_tile:
+        ldz #1
+        lda (q),z
+        sta ptr
+        inz
+        lda (q),z
+        sta ptr + 1
+        lda #0
+        sta ptr + 2
+        sta ptr + 3
+        ldx #6
+@shift: asl ptr
+        rol ptr + 1
+        rol ptr + 2
+        dex
+        bne @shift
+        lda ptr
+        sta JOB + 12
+        lda ptr + 1
+        sta JOB + 13
+        lda ptr + 2
+        sta JOB + 14
+        lda #0
+        sta JOB + 4             ; destination megabyte 0
+        lda #64
+        sta JOB + 7
+        lda #0
+        sta JOB + 8
+        rts
+
+cmd_copy:
+cmd_fill:
         ldz #1                  ; destination
         lda (q),z
         sta JOB + 12
@@ -131,26 +303,11 @@ handle: lda #VARS
         lda (q),z
         cmp #2
         beq @fill
-        lda #$00                ; copy from the bytes after the header
-        sta JOB + 6
-        lda #$ff
-        sta JOB + 2             ; source megabyte $FF: the RX buffer
-        lda #$8d
-        sta JOB + 11
-        clc
-        lda q
-        adc #7
-        sta JOB + 9
-        lda q + 1
-        adc #$80                ; $69xx (CPU) is $FFDE9xx: $E9xx in bank $D
-        sta JOB + 10
+        ldy #7                  ; copy from the bytes after the header
+        jsr src_rx
         jsr dma
-        clc                     ; q += 7 + count
-        lda q
-        adc #7
-        sta q
-        bcc *+4
-        inc q + 1
+        lda #7                  ; q += 7 + count
+        jsr advance
         clc
         lda q
         adc JOB + 7
@@ -158,26 +315,159 @@ handle: lda #VARS
         lda q + 1
         adc JOB + 8
         sta q + 1
-        bra @next
-@fill:  lda #$03
+        jmp next
+@fill:  ldz #7
+        lda (q),z
+        jsr fill
+        lda #8
+        jsr advance
+        jmp next
+
+; fill — DMA fill with A (destination and count already in the job).
+fill:   sta JOB + 9
+        lda #$03
         sta JOB + 6
         lda #0
         sta JOB + 2
-        sta JOB + 11
         sta JOB + 10
-        ldz #7
+        sta JOB + 11
+        jmp dma
+
+cmd_tile1:
+        jsr dst_tile
+        ldz #3
         lda (q),z
-        sta JOB + 9             ; the fill value
+        jsr fill
+        lda #4
+        jsr advance
+        jmp next
+
+cmd_tile8:
+        jsr dst_tile
+        ldy #3
+        jsr src_rx
         jsr dma
+        lda #67
+        jsr advance
+        jmp next
+
+; from_stage — DMA the unpacked tile at STAGE to its slot (dst_tile set it).
+from_stage:
+        lda #<STAGE
+        sta JOB + 9
+        lda #>STAGE
+        sta JOB + 10
+        lda #0
+        sta JOB + 11
+        sta JOB + 2
+        sta JOB + 6             ; copy
+        jmp dma
+
+; quad — the 4 bytes at X (base page) = A, four times.
+quad:   sta 0,x
+        sta 1,x
+        sta 2,x
+        sta 3,x
+        rts
+
+cmd_tile2:
+        jsr dst_tile
+        ldz #3
+        lda (q),z
+        ldx #c0q
+        jsr quad
+        inz
+        eor (q),z
+        ldx #d1q
+        jsr quad
+        row2 0
+        row2 1
+        row2 2
+        row2 3
+        row2 4
+        row2 5
+        row2 6
+        row2 7
+        jsr from_stage
+        lda #13
+        jsr advance
+        jmp next
+
+cmd_tile4:
+        jsr dst_tile
+        ldz #3                  ; c0
+        lda (q),z
+        sta col
+        ldx #c0q
+        jsr quad
+        inz                     ; c0 ^ c1
+        lda (q),z
+        sta col + 1
+        eor col
+        ldx #d1q
+        jsr quad
+        inz                     ; c0 ^ c2
+        lda (q),z
+        sta col + 2
+        eor col
+        ldx #d2q
+        jsr quad
+        inz                     ; c0 ^ c1 ^ c2 ^ c3
+        lda (q),z
+        eor col
+        eor col + 1
+        eor col + 2
+        ldx #d3q
+        jsr quad
+        row4 0
+        row4 1
+        row4 2
+        row4 3
+        row4 4
+        row4 5
+        row4 6
+        row4 7
+        jsr from_stage
+        lda #23
+        jsr advance
+        jmp next
+
+cmd_map:
+        ldz #1                  ; destination SCREEN + 2 x cell
+        lda (q),z
+        asl
+        sta JOB + 12
+        inz
+        lda (q),z
+        rol
+        clc
+        adc #>SCREEN
+        sta JOB + 13
+        lda #0
+        sta JOB + 14
+        sta JOB + 4
+        sta JOB + 8
+        inz
+        lda (q),z               ; n entries: 2n bytes
+        asl
+        sta JOB + 7
+        rol JOB + 8
+        ldy #4
+        jsr src_rx
+        jsr dma
+        lda #4                  ; q += 4 + 2n
+        jsr advance
         clc
         lda q
-        adc #8
+        adc JOB + 7
         sta q
-        bcc *+4
-        inc q + 1
-        bra @next
+        lda q + 1
+        adc JOB + 8
+        sta q + 1
+        jmp next
 
-@input: lda #0
+; input — report the keyboard and the mouse in the reply.
+input:  lda #0
         tab
         ldx #0                  ; up to four keys
 @key:   lda $d610
@@ -229,5 +519,8 @@ dma:    lda #0
         sta $d705
         rts
 
-        .fillto PALETTE
-        .fillto PALETTE + $300
+        .fillto MASK
+        .byte $00,$00,$00,$00, $00,$00,$00,$ff, $00,$00,$ff,$00, $00,$00,$ff,$ff
+        .byte $00,$ff,$00,$00, $00,$ff,$00,$ff, $00,$ff,$ff,$00, $00,$ff,$ff,$ff
+        .byte $ff,$00,$00,$00, $ff,$00,$00,$ff, $ff,$00,$ff,$00, $ff,$00,$ff,$ff
+        .byte $ff,$ff,$00,$00, $ff,$ff,$00,$ff, $ff,$ff,$ff,$00, $ff,$ff,$ff,$ff

@@ -1,0 +1,20 @@
+; short_reply.s45 — included by ethlets that answer with a short reply.
+;
+; short_reply — after reply_prep: answer with only the first DATA bytes of
+; the payload (the code and the header). The request pays for the bytes the
+; reply leaves out: it ends with a word that makes the shorter reply's UDP
+; checksum come out right (Packet::shorten in the library), so the checksum
+; field can stay as it came.
+TXFRAME = TX - 62               ; TX frame offset 0 (14 + 40 + 8 bytes before the payload)
+short_reply:
+        lda #>(8 + DATA)
+        sta TXFRAME + 18        ; IPv6 payload length (big-endian)
+        sta TXFRAME + 58        ; UDP length
+        lda #<(8 + DATA)
+        sta TXFRAME + 19
+        sta TXFRAME + 59
+        lda #<(62 + DATA)
+        sta $d6e2
+        lda #>(62 + DATA)
+        sta $d6e3
+        rts
