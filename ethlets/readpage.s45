@@ -1,0 +1,22 @@
+; readpage n, txp, srcp — copy and sum one page described by descriptor n
+; (read.s45). The base page is $6900, so descriptor n's TX pointer (16 bits)
+; is at base-page txp = $92 + 8n and its source (32 bits) at srcp = $94 + 8n.
+ID = RX + DATA
+        .macro readpage n, txp, srcp
+        lda RX + HDR_DESC + 8 * n
+        beq @skip\@
+        ldz RX + HDR_DESC + 8 * n + 1
+@loop\@:
+        lda [srcp],z            ; even offset: high byte of a word
+        sta (txp),z
+        adc ID,y
+        tay
+        inz
+        lda [srcp],z            ; odd offset: low byte
+        sta (txp),z
+        adc ID,x
+        tax
+        inz
+        bne @loop\@
+@skip\@:
+        .endmacro

@@ -1,0 +1,45 @@
+; write.s45 — copy the packet's data to memory by DMA, then reply with the
+; packet unchanged (an acknowledgement that the host matches by sequence).
+;
+; The host patches the DMA job: f_dst_mb (address bits 20-27), f_count,
+; f_dst_addr (bits 0-15), f_dst_bank (bits 16-19, bit 7 = I/O).
+; HDR_FLAGS bit 0: lift the ROM write protection for this write.
+#include "layout.s45"
+        .org RX
+entry:  lda #$00
+        lda RX + HDR_FLAGS
+        and #$01
+        beq @dma
+        lda #$02                ; hypervisor: ROM area writable
+        sta $d641
+        clv
+@dma:   sta $d707
+        .byte $0b               ; F018B
+        .byte $80, $ff          ; source MB $FF (the RX buffer)
+        .byte $81
+f_dst_mb:
+        .byte $00
+        .byte $00               ; end of options
+        .byte $00               ; copy, last job
+f_count:
+        .word $0000
+        .word $e800 + 2 + 14 + 40 + 8 + DATA   ; RX payload data
+        .byte $8d
+f_dst_addr:
+        .word $0000
+f_dst_bank:
+        .byte $00
+        .byte $00
+        .word $0000
+        lda RX + HDR_FLAGS
+        and #$01
+        beq @reply
+        lda #$00                ; ROM area protected again
+        sta $d641
+        clv
+@reply: jsr reply_prep
+        jsr send
+        rts
+#include "common.s45"
+        .fillto RX + HDR
+        .fillto RX + PAYLOAD_LEN

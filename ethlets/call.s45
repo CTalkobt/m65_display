@@ -1,0 +1,78 @@
+; call.s45 — JSR to a routine with given registers and reply with the
+; registers it returned.
+;
+; Two replies: status 1 when the packet arrives (the host stops resending:
+; a call is not repeated), status 2 with the results when the routine has
+; returned. Every changed field is written next to its complement (HDR_RES
+; and HDR_RESX, the status word and the one after it), so each pair adds
+; $FFFF, nothing, to the checksum.
+;
+; In:  HDR_ADDR (16 bits) the routine, HDR_ARG A, X, Y, Z.
+; Out: HDR_RES A, X, Y, Z, P, B, SPL, SPH after the routine.
+; The routine runs with ETHLOAD's memory map: $6000-$7FFF is the Ethernet
+; buffer and $8000-$9FFF ETHLOAD itself; it must leave both mapped, and
+; return with RTS.
+#include "layout.s45"
+        .org RX
+entry:  lda #$00
+        jsr reply_prep
+        lda #$01                ; status 1: started
+        sta TX + HDR_STATUS
+        lda #$fe
+        sta TX + HDR_STATUS + 2
+        lda #$ff
+        sta TX + HDR_STATUS + 3
+        jsr send
+        ldx RX + HDR_ARG + 1
+        ldy RX + HDR_ARG + 2
+        ldz RX + HDR_ARG + 3
+        lda RX + HDR_ARG
+        jsr (RX + HDR_ADDR)
+        php
+        pha
+        jsr txwait              ; the first reply has gone: TX may change
+        pla
+        sta TX + HDR_RES
+        eor #$ff
+        sta TX + HDR_RESX
+        stx TX + HDR_RES + 1
+        txa
+        eor #$ff
+        sta TX + HDR_RESX + 1
+        sty TX + HDR_RES + 2
+        tya
+        eor #$ff
+        sta TX + HDR_RESX + 2
+        stz TX + HDR_RES + 3
+        tza
+        eor #$ff
+        sta TX + HDR_RESX + 3
+        pla                     ; P
+        sta TX + HDR_RES + 4
+        eor #$ff
+        sta TX + HDR_RESX + 4
+        tba
+        sta TX + HDR_RES + 5
+        eor #$ff
+        sta TX + HDR_RESX + 5
+        tsx
+        stx TX + HDR_RES + 6
+        txa
+        eor #$ff
+        sta TX + HDR_RESX + 6
+        tsy
+        sty TX + HDR_RES + 7
+        tya
+        eor #$ff
+        sta TX + HDR_RESX + 7
+        lda #$02                ; status 2: returned
+        sta TX + HDR_STATUS
+        lda #$fd
+        sta TX + HDR_STATUS + 2
+        lda #$00
+        tab
+        jsr send
+        rts
+#include "common.s45"
+        .fillto RX + HDR
+        .fillto RX + PAYLOAD_LEN

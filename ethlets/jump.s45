@@ -1,0 +1,59 @@
+; jump.s45 — leave remote mode: reply, then clear the memory map and jump.
+;
+; In: HDR_ADDR (16 bits) the target, HDR_ARG the value for $01 (the CPU
+; port) and HDR_ARG+1 for $00 ($00 leaves both as they are).
+; The trampoline is copied to $0100 (the bottom of the stack page, bank 0
+; RAM with and without MAP) because clearing MAP unmaps $6000-$7FFF, where
+; this code runs.
+#include "layout.s45"
+TRAMP = $0100           ; bottom of the stack page: RAM in every map
+        .org RX
+entry:  lda #$00
+        jsr reply_prep
+        jsr send
+        jsr txwait
+        ldx #tramp_end - tramp - 1
+@copy:  lda tramp,x
+        sta TRAMP,x
+        dex
+        bpl @copy
+        lda RX + HDR_ADDR       ; the JMP's operand
+        sta TRAMP + t_target - tramp
+        lda RX + HDR_ADDR + 1
+        sta TRAMP + t_target - tramp + 1
+        lda RX + HDR_ARG
+        sta TRAMP + t_port - tramp
+        lda RX + HDR_ARG + 1
+        sta TRAMP + t_ddr - tramp
+        jmp TRAMP
+
+; Runs at TRAMP.
+tramp:  sei
+        lda #$00                ; both MAP megabytes 0
+        ldx #$0f
+        tay
+        ldz #$0f
+        map
+        lda #$00                ; nothing mapped
+        tax
+        tay
+        taz
+        map
+        eom
+        lda #$40                ; no forced 40 MHz (ETHLOAD set it)
+        sta $00
+        .byte $a9               ; lda #
+t_ddr:  .byte $00
+        beq @port
+        sta $00
+@port:  .byte $a9               ; lda #
+t_port: .byte $00
+        beq @go
+        sta $01
+@go:    .byte $4c               ; jmp
+t_target:
+        .word $0000
+tramp_end:
+#include "common.s45"
+        .fillto RX + HDR
+        .fillto RX + PAYLOAD_LEN

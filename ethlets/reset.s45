@@ -1,0 +1,76 @@
+; reset.s45 — leave remote mode by resetting into the ROM (MEGA65 mode,
+; BASIC 65): reply, clear the memory map and the state ETHLOAD and the
+; innards display left, then JMP ($FFFC) with the C64 memory map, as a
+; hardware reset finds it. Memory is not cleared (the ROM's reset clears
+; what it uses), so a program written before survives at $2001 onwards
+; except for what BASIC's NEW touches.
+#include "layout.s45"
+TRAMP = $0100           ; bottom of the stack page: RAM in every map
+        .org RX
+entry:  lda #$00
+        jsr reply_prep
+        jsr send
+        jsr txwait
+        sei
+        ; What the hypervisor's reset sets (task_set_c64_memorymap): the ROM
+        ; does not clear the VIC-IV's own modes (the innards display's).
+        lda #$82                ; SD sector buffer unmapped
+        sta $d680
+        lda #$d7                ; no 16-bit text, full colour, 640 sprites
+        trb $d054
+        lda #$00
+        sta $d030               ; no ROM banked in, 1 KB colour RAM
+        sta $d031               ; 40 columns, 200 lines
+        lda #<40
+        sta $d058
+        lda #>40
+        sta $d059
+        lda $dd00
+        ora #$03
+        sta $dd00
+        lda #$c0
+        sta $d05d
+        lda #$1b
+        sta $d011
+        lda #$c8
+        sta $d016
+        lda #$14
+        sta $d018
+        ldx #tramp_end - tramp - 1
+@copy:  lda tramp,x
+        sta TRAMP,x
+        dex
+        bpl @copy
+        jmp TRAMP
+
+; Runs at TRAMP.
+tramp:  sei
+        lda #$00                ; both MAP megabytes 0
+        ldx #$0f
+        tay
+        ldz #$0f
+        map
+        lda #$00                ; nothing mapped
+        tax
+        tay
+        taz
+        map
+        eom
+        tab                     ; base page 0
+        sta $d711               ; audio DMA off
+        sta $d02f               ; C64 I/O personality, as after a reset
+        lda #$3f                ; C64 banking: ROMs and I/O in
+        sta $00
+        sta $01
+        ldx #$ff                ; stack at $01FF, 8 bits
+        txs
+        ldy #$01
+        tys
+        see
+        lda #$40                ; no forced 40 MHz
+        sta $00
+        jmp ($fffc)
+tramp_end:
+#include "common.s45"
+        .fillto RX + HDR
+        .fillto RX + PAYLOAD_LEN

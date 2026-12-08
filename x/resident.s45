@@ -1,0 +1,233 @@
+; resident.s45 — the MEGA65 side of the innards X display.
+;
+; Loaded at $C000 in bank 0 by m65xdisplay (with the library's write), set up
+; once with init (the library's call), then run for every display packet by
+; xdisplay.s45, which ETHLOAD runs: the packet's data area is a list of
+; commands, and the reply carries the keyboard and mouse.
+;
+; The display: VIC-IV 640x400, 16-bit character numbers, full-colour
+; characters (each 8x8 tile is 64 bytes, one per pixel, at its number x 64).
+; Screen RAM (80 x 50 x 2 bytes) is at SCREEN, colour RAM at its start.
+; m65xdisplay keeps the tiles and the screen map; this code only copies.
+;
+; Commands (data area of the packet, ending with a 0 byte):
+;   1 COPY  lo hi bank mb  len.lo len.hi  bytes...   DMA the bytes there
+;   2 FILL  lo hi bank mb  len.lo len.hi  value      DMA fill
+; "bank" is the DMA bank byte (address bits 16-19, bit 7 = I/O), "mb" the
+; address's megabyte (bits 20-27).
+;
+; Results (each next to its complement, see ethlets/call.s45):
+;   HDR_RES 0-3: up to four keys from $D610 (0: none), 4: $D611 modifiers,
+;   5: POTX, 6: POTY (the mouse port chosen at init), 7: $DC01;
+;   HDR_STATUS: $DC00.
+#include "../ethlets/layout.s45"
+SCREEN  = $e000                 ; screen RAM, bank 0
+PALETTE = $c400                 ; red, green, blue: 3 x 256 bytes (m65xdisplay fills)
+VARS    = $c7                   ; base page of this code's variables
+JOB     = $c7c0                 ; the DMA job (enhanced F018B list)
+q       = $02                   ; pointer to the next command (in the RX buffer)
+
+        .org $c000
+entry:  jmp handle              ; $C000: from xdisplay.s45, B = 0
+        jmp init                ; $C003: from the call ethlet, A = $40 / $80 (mouse port)
+
+; init — set up the display and the mouse port; A selects the port ($DC00).
+init:   sei
+        sta $dc00
+        lda #$c0
+        sta $dc02               ; CIA1 port A bits 6-7 out: which port's pots
+        lda #$47
+        sta $d02f
+        lda #$53
+        sta $d02f
+        lda #$80
+        tsb $d05d               ; hot registers: $D031 sets the 80x50 layout
+        lda #$88                ; H640, V400
+        sta $d031
+        lda #$80
+        trb $d05d               ; hot registers off: what follows stays
+        lda #$07                ; CHR16, FCLRLO, FCLRHI
+        tsb $d054
+        lda #160                ; 80 cells x 2 bytes per row
+        sta $d058
+        lda #0
+        sta $d059
+        lda #80
+        sta $d05e               ; 80 characters per row
+        lda #<SCREEN
+        sta $d060
+        lda #>SCREEN
+        sta $d061
+        lda #0
+        sta $d062
+        sta $d063
+        sta $d064               ; colour RAM from its start
+        sta $d065
+        lda #49
+        sta $d07b               ; 50 rows
+        lda #$00
+        sta $d070               ; palette 0 shown and edited
+        sta $d020
+        sta $d021
+        ldx #16                 ; colours 16-254 from PALETTE
+@pal:   lda PALETTE,x
+        sta $d100,x
+        lda PALETTE + $100,x
+        sta $d200,x
+        lda PALETTE + $200,x
+        sta $d300,x
+        inx
+        cpx #255
+        bne @pal
+        lda #0                  ; ETHLOAD flashes the border with colour 1
+        sta $d101
+        sta $d201
+        sta $d301
+        ; the DMA job's fixed bytes
+        lda #$0b
+        sta JOB
+        lda #$80
+        sta JOB + 1
+        lda #$81
+        sta JOB + 3
+        lda #0
+        sta JOB + 5             ; end of options
+        sta JOB + 15            ; command high
+        sta JOB + 16            ; modulo
+        sta JOB + 17
+        rts
+
+; handle — run the packet's commands, then report the input.
+handle: lda #VARS
+        tab
+        lda #<(RX + DATA)
+        sta q
+        lda #>(RX + DATA)
+        sta q + 1
+@next:  ldz #0
+        lda (q),z
+        beq @input
+        cmp #3
+        bcs @input              ; unknown: stop
+        ldz #1                  ; destination
+        lda (q),z
+        sta JOB + 12
+        inz
+        lda (q),z
+        sta JOB + 13
+        inz
+        lda (q),z
+        sta JOB + 14
+        inz
+        lda (q),z
+        sta JOB + 4             ; destination megabyte
+        inz
+        lda (q),z
+        sta JOB + 7             ; count
+        inz
+        lda (q),z
+        sta JOB + 8
+        ldz #0
+        lda (q),z
+        cmp #2
+        beq @fill
+        lda #$00                ; copy from the bytes after the header
+        sta JOB + 6
+        lda #$ff
+        sta JOB + 2             ; source megabyte $FF: the RX buffer
+        lda #$8d
+        sta JOB + 11
+        clc
+        lda q
+        adc #7
+        sta JOB + 9
+        lda q + 1
+        adc #$80                ; $69xx (CPU) is $FFDE9xx: $E9xx in bank $D
+        sta JOB + 10
+        jsr dma
+        clc                     ; q += 7 + count
+        lda q
+        adc #7
+        sta q
+        bcc *+4
+        inc q + 1
+        clc
+        lda q
+        adc JOB + 7
+        sta q
+        lda q + 1
+        adc JOB + 8
+        sta q + 1
+        bra @next
+@fill:  lda #$03
+        sta JOB + 6
+        lda #0
+        sta JOB + 2
+        sta JOB + 11
+        sta JOB + 10
+        ldz #7
+        lda (q),z
+        sta JOB + 9             ; the fill value
+        jsr dma
+        clc
+        lda q
+        adc #8
+        sta q
+        bcc *+4
+        inc q + 1
+        bra @next
+
+@input: lda #0
+        tab
+        ldx #0                  ; up to four keys
+@key:   lda $d610
+        beq @nokey
+        sta $d610               ; next key
+        jsr result
+        inx
+        cpx #4
+        bne @key
+        bra @mods
+@nokey: lda #0
+        jsr result
+        inx
+        cpx #4
+        bne @nokey
+@mods:  ldx #4
+        lda $d611
+        jsr result
+        inx
+        lda $d419
+        jsr result
+        inx
+        lda $d41a
+        jsr result
+        inx
+        lda $dc01
+        jsr result
+        lda $dc00
+        sta TX + HDR_STATUS
+        eor #$ff
+        sta TX + HDR_STATUS + 2
+        lda #$ff
+        sta TX + HDR_STATUS + 3
+        rts
+
+; result — result X is A (and its complement in the shadow).
+result: sta TX + HDR_RES,x
+        eor #$ff
+        sta TX + HDR_RESX,x
+        rts
+
+; dma — run the job at JOB (bank 0).
+dma:    lda #0
+        sta $d702
+        sta $d704
+        lda #>JOB
+        sta $d701
+        lda #<JOB
+        sta $d705
+        rts
+
+        .fillto PALETTE
+        .fillto PALETTE + $300

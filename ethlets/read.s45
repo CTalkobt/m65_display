@@ -1,0 +1,57 @@
+; read.s45 — reply with up to 1024 bytes of memory in the data area.
+;
+; The CPU copies memory to the TX buffer through 32-bit pointers (so any
+; 28-bit address can be read, I/O included, each byte exactly once) and
+; sums what it copies, so that the reply's UDP checksum stays valid:
+;
+; The request's data area holds an identity table (byte i = i & $FF), which
+; the loop uses as "adc ID,x" to add a register to A. The host puts in
+; HDR_ARG (hi, lo) the ones' complement of T, the 16-bit ones' complement
+; sum of the table bytes that will be replaced. The loop adds the memory
+; bytes D to that; HDR_COMP is set to the complement of the total, so the
+; reply sums to D + ~(~T + D) = T, as the request did.
+;
+; Registers: Y = sum high byte (even payload offsets), X = sum low byte,
+; Z = index, A = the byte. The carry runs from one add to the next and
+; round the end (ones' complement), so nothing in between may change C.
+;
+; Four page descriptors at HDR_DESC (8 bytes each, read-only like all of
+; the request): +0 run (0 = skip), +1 first Z, +2 TX pointer - first Z,
+; +4 32-bit source address - first Z. A page copies the bytes from first Z
+; to 255; first Z and the count are even.
+#include "layout.s45"
+#include "readpage.s45"
+        .org RX
+entry:  lda #$00
+        jsr reply_prep
+        lda #$69                ; base page = $6900: the descriptors' pointers
+                                ; (HDR_DESC = P $150 = $6990 = base page $90)
+        tab
+        ldy RX + HDR_ARG        ; the sum starts at ~T
+        ldx RX + HDR_ARG + 1
+        clc
+        readpage 0, $92, $94
+        readpage 1, $9a, $9c
+        readpage 2, $a2, $a4
+        readpage 3, $aa, $ac
+        tya                     ; carry round the end
+        adc #$00
+        tay
+        txa
+        adc #$00
+        tax
+        tya
+        adc #$00
+        eor #$ff                ; complement: the compensation word
+        sta TX + HDR_COMP
+        txa
+        eor #$ff
+        sta TX + HDR_COMP + 1
+        lda #$00
+        tab
+        jsr send
+        rts
+
+#include "common.s45"
+        .fillto RX + HDR
+        .fillto RX + PAYLOAD_LEN

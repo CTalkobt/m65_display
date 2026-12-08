@@ -1,0 +1,10 @@
+; ping.s45 — reply with the packet itself (proves the MEGA65 is in remote mode).
+#include "layout.s45"
+        .org RX
+entry:  lda #$00                ; ETHLOAD runs a payload that starts with LDA #
+        jsr reply_prep
+        jsr send
+        rts
+#include "common.s45"
+        .fillto RX + HDR
+        .fillto RX + PAYLOAD_LEN

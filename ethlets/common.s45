@@ -1,0 +1,99 @@
+; common.s45 — the routines every innards ethlet shares.
+;
+; An ethlet is a UDP payload sent to port 4510 of a MEGA65 in Ethernet
+; remote mode. ETHLOAD.M65 (loaded by the hypervisor's Ethernet remote
+; trap) maps the Ethernet buffers at $6000-$7FFF and, when the payload
+; starts with $A9 (LDA #imm), JSRs to it at $6840. Reading $68xx reads
+; the RX buffer (2-byte length, then the frame); writing $68xx writes the
+; TX buffer (the frame, no length). So payload offset P is read at
+; RX+P and written at TX+P.
+;
+; The reply to a packet is the packet itself turned around (MACs, IPs and
+; ports swapped), with some fields changed. The swaps leave the UDP checksum
+; valid; every changed field is paid for so that the checksum stays valid
+; (see read.s45 and call.s45), because the MEGA65 does not recompute it.
+;
+; The packet layout is in layout.s45.
+
+; send — transmit the TX buffer (FRAME_LEN bytes) once the controller is ready.
+send:
+        lda $d6e1
+        and #$10
+        beq send
+        lda #$01
+        sta $d6e4
+        rts
+
+; txwait — wait until the controller can take the TX buffer again (the last
+; frame has gone), so that it can be changed.
+txwait:
+        lda $d6e1
+        and #$10
+        beq txwait
+        rts
+
+; reply_prep — copy the received frame to the TX buffer and turn it around:
+; destination MAC = sender's, source MAC = ours, IPs and UDP ports swapped.
+reply_prep:
+        lda #$47
+        sta $d02f
+        lda #$53
+        sta $d02f
+        lda #$00
+        sta $d711               ; audio DMA off (stuck samples otherwise)
+        jsr txwait
+        sta $d707               ; inline DMA job follows
+        .byte $0b               ; F018B
+        .byte $80, $ff          ; source MB $FF
+        .byte $81, $ff          ; destination MB $FF
+        .byte $00               ; end of options
+        .byte $04               ; copy, chained
+        .word FRAME_LEN
+        .word $e802             ; RX frame (after the length)
+        .byte $8d
+        .word $e800             ; TX frame
+        .byte $8d
+        .byte $00
+        .word $0000
+        .byte $00               ; end of options
+        .byte $04               ; copy, chained: their MAC -> destination
+        .word 6
+        .word $e808
+        .byte $8d
+        .word $e800
+        .byte $8d
+        .byte $00
+        .word $0000
+        .byte $00               ; end of options
+        .byte $00               ; copy, last: our MAC -> source
+        .word 6
+        .word $36e9
+        .byte $8d
+        .word $e806
+        .byte $8d
+        .byte $00
+        .word $0000
+        lda #$68                ; base page = buffer: read RX, write TX
+        tab
+        lda $3a                 ; TX source port <- RX destination port
+        sta $36
+        lda $3b
+        sta $37
+        lda $38                 ; TX destination port <- RX source port
+        sta $38
+        lda $39
+        sta $39
+        ldx #$0f                ; TX source IP <- RX destination IP and back
+@ip:    lda $18,x
+        sta $26,x
+        lda $28,x
+        sta $16,x
+        dex
+        bpl @ip
+        lda #<FRAME_LEN
+        sta $d6e2
+        lda #>FRAME_LEN
+        sta $d6e3
+        lda #$00
+        tab
+        rts

@@ -1,0 +1,29 @@
+; layout.s45 — the innards packet layout, shared by the ethlets and (through
+; tools/gen_ethlets.py) by the host library. The protocol is described in
+; common.s45.
+;
+; Every innards packet is PAYLOAD_LEN bytes of UDP payload:
+;   P $000-$13F  code (the ethlet, common.s45's routines included)
+;   P $140-$17F  header (HDR_* below), filled by the host
+;   P $180-$57F  data (1024 bytes)
+; 1408 bytes of payload keep the IPv6 packet (1456 bytes) inside the MTU.
+
+PAYLOAD_LEN = $580
+FRAME_LEN   = $5BE              ; 14 Ethernet + 40 IPv6 + 8 UDP + PAYLOAD_LEN
+RX          = $6840             ; payload offset 0, read side
+TX          = $683E             ; payload offset 0, write side
+HDR         = $140
+DATA        = $180
+
+; Header fields (payload offsets)
+HDR_SEQ     = HDR + $00         ; u16 sequence number (host)
+HDR_OP      = HDR + $02         ; u8 operation (host, informational)
+HDR_FLAGS   = HDR + $03         ; u8 flags (op specific)
+HDR_ADDR    = HDR + $04         ; u32 address
+HDR_LEN     = HDR + $08         ; u16 length
+HDR_COMP    = HDR + $0A         ; u16 checksum compensation (0 in a request)
+HDR_ARG     = HDR + $0C         ; 4 bytes of op arguments
+HDR_RES     = HDR + $10         ; 8 bytes of results
+HDR_RESX    = HDR + $18         ; their complements (checksum shadow)
+HDR_STATUS  = HDR + $20         ; u16 status, then u16 its complement
+HDR_DESC    = HDR + $10         ; read: 4 page descriptors of 8 bytes (in place of RES)
